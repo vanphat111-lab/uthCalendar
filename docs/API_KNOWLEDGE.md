@@ -1,14 +1,14 @@
 # TÀI LIỆU ĐẶC TẢ VÀ KIẾN THỨC TOÀN BỘ HỆ THỐNG API ĐH GIAO THÔNG VẬN TẢI TP.HCM (UTH)
 
-> **Cập nhật mới nhất:** 15/11/2026  
-> **Nguồn phân tích:** Reverse Engineering từ SPA Bundle (`portal.ut.edu.vn`) & Moodle LMS Service (`courses.ut.edu.vn`, `thnn.ut.edu.vn`)  
-> **Dự án:** UTH_Calendar  
+> **Cập nhật mới nhất** 06/12/2026
+>
+> **Nguồn phân tích** SPA Portal (`index-CZMBnoaz.js`), quan sát HTTP ngày 05–06/12/2026 và Moodle LMS (`courses.ut.edu.vn`, `thnn.ut.edu.vn`).
 
 ---
 
 ## 1. TỔNG QUAN KIẾN TRÚC HỆ THỐNG TRƯỜNG
 
-Hệ thống thông tin quản lý sinh viên của Trường Đại học Giao thông vận tải TP.HCM (UTH) vận hành dựa trên 2 nền tảng máy chủ chính:
+`UTH_Calendar` lấy lịch học từ Portal web và lấy deadline từ Moodle. Ứng dụng Android UTH có bộ API riêng, được ghi trong [API ứng dụng Android UTH](API_UTH_ANDROID.md).
 
 ```
                             ┌───────────────────────────────────────────────┐
@@ -28,7 +28,7 @@ Hệ thống thông tin quản lý sinh viên của Trường Đại học Giao 
    - Kiến trúc: Frontend Single Page Application (React + Vite) kết nối Backend RESTful API JSON.
    - Base URL: `https://portal.ut.edu.vn/api/v1`
    - Xác thực: JWT Token (đặt trong header `Authorization: Bearer {token}`).
-   - Cơ chế Captcha: Sử dụng query param `g-recaptcha-response`. Hiện tại chấp nhận mã giả lập chuỗi ngẫu nhiên dài 30 ký tự (`[a-zA-Z0-9_-]`).
+   - Xác minh đăng nhập: Frontend web có tham số `g-recaptcha-response` và gửi `X-Turnstile-Token` trong luồng quan sát được. Request thử với thông tin giả nhận HTTP `403`.
 
 2. **Moodle E-learning LMS (`courses.ut.edu.vn` & `thnn.ut.edu.vn`)**:
    - Nền tảng: Moodle LMS PHP.
@@ -43,6 +43,7 @@ Hệ thống thông tin quản lý sinh viên của Trường Đại học Giao 
 
 #### [POST] `/api/v1/user/login?g-recaptcha-response={captcha}`
 * **Mục đích:** Đăng nhập lấy JWT Bearer Token.
+* **Quan sát từ frontend web:** Luồng đăng nhập gửi `X-Turnstile-Token` và có thể gửi `X-Browser-Token` khi đã lưu thông tin xác minh trình duyệt. Việc backend yêu cầu xác minh trong mọi lần đăng nhập chưa được xác nhận.
 * **Headers:**
   ```http
   Content-Type: application/json
@@ -68,7 +69,7 @@ Hệ thống thông tin quản lý sinh viên của Trường Đại học Giao 
     "timestamp": "2026-11-15T10:00:00.000+00:00"
   }
   ```
-* **Response Thất bại (`200 OK` - Đặc thù máy chủ trường không trả 401 khi sai pass):**
+* **Ví dụ phản hồi sai thông tin từng được ghi nhận** với HTTP `200` và `status: 404` trong JSON:
   ```json
   {
     "success": false,
@@ -78,10 +79,13 @@ Hệ thống thông tin quản lý sinh viên của Trường Đại học Giao 
     "token": null
   }
   ```
+* **Phản hồi quan sát ngày 05–06/12/2026:** Request thử với thông tin giả nhận HTTP `403`, JSON `status: 403`, `message: "Không được phép truy cập"` và `token: null`. Phản hồi này chưa đủ để phân biệt lỗi xác minh với các lý do từ chối khác.
+* **Thời hạn phiên:** Trong một lần sử dụng được báo lại, JWT bị Portal từ chối sau khoảng 30 phút dù chênh lệch `exp - iat` trong mẫu JWT là 30 ngày. Thời hạn chấp nhận thực tế còn phụ thuộc server.
 
 #### [GET] `/api/v1/user/profile`
 * **Mục đích:** Lấy thông tin cá nhân chi tiết của sinh viên.
 * **Headers:** `Authorization: Bearer {token}`
+* **Token trong phản hồi:** Frontend web thay token đang lưu nếu phản hồi có trường `token`. Chưa xác minh token có được cấp mới hoặc kéo dài hiệu lực trong trường hợp nào.
 * **Dữ liệu trả về tiêu biểu:**
   * MSSV, Họ và tên lót, Tên.
   * Lớp sinh hoạt, Ngành đào tạo, Khoa quản lý, Niên khóa.
@@ -105,7 +109,7 @@ Hệ thống thông tin quản lý sinh viên của Trường Đại học Giao 
 * **Payload:** `{"oldPassword": "...", "newPassword": "...", "confirmPassword": "..."}`
 
 #### [GET] `/api/v1/user/logout`
-* **Mục đích:** Đăng xuất và vô hiệu hóa phiên làm việc trên cổng trường.
+* **Mục đích:** Đăng xuất. Frontend web gửi Bearer hiện tại. Chưa quan sát được hành vi thu hồi JWT phía server.
 
 ---
 
@@ -130,6 +134,9 @@ Mọi request đều yêu cầu Header: `Authorization: Bearer {token}`.
 
 #### [GET] `/api/v1/lichhoc/lichNgay?date={YYYY-MM-DD}`
 * **Mục đích:** Lấy thời khóa biểu cụ thể của duy nhất 1 ngày chỉ định.
+
+#### [GET] `/api/v1/lichhoc/ngay`
+* **Mục đích:** Lấy lịch hôm nay. Frontend web gọi route này không kèm query `date`.
 
 #### [GET] `/api/v1/lichhoc/thang?date={YYYY-MM-DD}`
 * **Mục đích:** Lấy lịch học bao quát cả tháng.
@@ -236,6 +243,9 @@ Mọi request đều yêu cầu Header: `Authorization: Bearer {token}`.
 
 #### [GET] `/api/v1/notification/{id}`
 * **Mục đích:** Đọc nội dung chi tiết thông báo (HTML format, danh sách file đính kèm nếu có).
+
+#### [GET] `/api/v1/notification/category`
+* **Mục đích:** Lấy nhóm tin/thông báo. Frontend web đọc danh mục từ `body` của phản hồi.
 
 #### [GET] `/api/v1/notification/getPopup`
 * **Mục đích:** Lấy thông báo khẩn cấp dạng modal popup khi sinh viên vừa đăng nhập.
@@ -357,7 +367,8 @@ Moodle không dùng JWT mà quản lý phiên qua Cookie Session PHP và token p
 | Trường hợp | Dấu hiệu kỹ thuật | Hành vi máy chủ UTH | Cơ chế tự phục hồi của Hệ thống |
 | :--- | :--- | :--- | :--- |
 | **Sai thông tin Portal** | HTTP 200, `token is None`, `status == 404` | Trả JSON `{"message": "Sai thông tin đăng nhập"}` | Báo trực tiếp cho người dùng kiểm tra lại MSSV / Pass. |
-| **Token Portal hết hạn** | HTTP `401 Unauthorized`, `Invalid JWT token` | JSON `{"message": "Invalid JWT token"}` | Xóa cache token cũ trong Redis, tự động gọi re-login lấy token mới và retry request. |
+| **Portal từ chối đăng nhập** | HTTP `403`, JSON `status: 403` | `Không được phép truy cập` | Xử lý như lỗi từ chối xác thực. Chỉ báo sai mật khẩu khi phản hồi xác nhận nguyên nhân. |
+| **Token Portal bị từ chối** | HTTP `401 Unauthorized`, có thể kèm `Invalid JWT token` | Phản hồi báo phiên không hợp lệ | Bot hiện thử đăng nhập lại và gọi lại API lịch nếu có token mới. Khả năng đăng nhập lại phụ thuộc luồng xác minh của Portal. |
 | **Sai tài khoản Moodle** | HTTP 200 tại `/login/index.php`, có `<div class="alert-danger">` | HTML chứa thông báo lỗi tiếng Việt | Thông báo mật khẩu Moodle không chính xác. |
 | **Moodle Session hết hạn** | HTTP 303 Redirect về `/login/index.php` hoặc AJAX trả lỗi auth | Redirect | Khởi tạo lại Session CookieJar mới và lấy lại `sesskey`. |
 | **Server Portal 500** | HTTP `500 Internal Server Error` | Xảy ra khi cổng backend hoặc DB Oracle của trường quá tải | Ghi log `ERROR`, kích hoạt Circuit Breaker tránh spam request. |
