@@ -26,9 +26,16 @@ def getSystemStatus(bot, chatId, msgWaitId):
         rawPass = utils.decryptData(u['uth_pass'])
 
         # Check Portal & Moodle
-        start_pt = time.time()
-        portal_ok, portal_msg = portalService.verifyUthCredentials(rawUser, rawPass)
-        pt_lat = round((time.time() - start_pt) * 1000)
+        portal_status = "⏸️ Tạm khóa"
+        portal_latency = "—"
+        portal_notify = "⏸️ Tạm khóa"
+        if utils.PORTAL_ENABLED:
+            start_pt = time.time()
+            portal_ok, portal_msg = portalService.verifyUthCredentials(rawUser, rawPass)
+            pt_lat = round((time.time() - start_pt) * 1000)
+            portal_status = "✅ Hợp lệ" if portal_ok else f"❌ Sai Pass ({portal_msg})"
+            portal_latency = f"{pt_lat}ms" if portal_ok else "ERR"
+            portal_notify = "🔔 Bật" if u['notify_enabled'] else "🔕 Tắt"
         md_session, md_sesskey = courseService.fetchMoodleSession(rawUser, rawPass)
         moodle_ok = True if md_sesskey else False
 
@@ -47,18 +54,18 @@ def getSystemStatus(bot, chatId, msgWaitId):
             f"📊 <b>HỆ THỐNG MONITORING</b>\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"🔐 <b>XÁC THỰC TÀI KHOẢN:</b>\n"
-            f"  ├ Portal UTH: {'✅ Hợp lệ' if portal_ok else f'❌ Sai Pass ({portal_msg})'}\n"
+            f"  ├ Portal UTH: {portal_status}\n"
             f"  └ Courses UTH: {'✅ Hợp lệ' if moodle_ok else '❌ Không thể Login'}\n\n"
             f"⚡ <b>ĐỘ TRỄ MẠNG (PING):</b>\n"
             f"  ├ Telegram API: <code>{tg_lat}ms</code>\n"
-            f"  ├ Portal Server: <code>{pt_lat if portal_ok else 'ERR'}ms</code>\n"
+            f"  ├ Portal Server: <code>{portal_latency}</code>\n"
             f"  ├ Database Local: <code>{db_lat}ms</code>\n"
             f"  └ Redis Local: <code>{rd_lat}ms</code>\n\n"
             f"🏗️ <b>HẠ TẦNG (SERVER):</b>\n"
             f"  ├ PostgreSQL: {db_ok}\n"
             f"  └ Redis Cache: {rd_ok}\n\n"
             f"📢 <b>THÔNG BÁO:</b>\n"
-            f"  ├ Nhắc lịch: {'🔔 Bật' if u['notify_enabled'] else '🔕 Tắt'}\n"
+            f"  ├ Nhắc lịch: {portal_notify}\n"
             f"  └ Deadline: {'🔔 Bật' if u['notify_deadline'] else '🔕 Tắt'}\n"
             f"━━━━━━━━━━━━━━━━━━\n"
             f"🕒 <i>Cập nhật: {time.strftime('%H:%M:%S')}</i>"

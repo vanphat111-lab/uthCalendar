@@ -21,6 +21,8 @@ cipherSuite = Fernet(encryptionKey.encode()) if encryptionKey else None
 WARP_PROXY = os.getenv("WARP_PROXY_URL", "socks5://uth_warp:1080")
 TZ_NAME = os.getenv("TZ", "Asia/Ho_Chi_Minh").strip()
 APP_TZ = ZoneInfo(TZ_NAME)
+PORTAL_ENABLED = os.getenv("PORTAL_ENABLED", "false").strip().lower() == "true"
+PORTAL_PAUSED_MESSAGE = "Portal đang tạm khóa để bảo trì."
 
 os.environ["TZ"] = TZ_NAME
 time.tzset()

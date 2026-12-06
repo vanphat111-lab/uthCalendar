@@ -26,8 +26,11 @@ adminId = admin_security.get_primary_admin_id()
 
 def mainMenu(chatId):
     markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
-    markup.add("🏛️ Portal Menu", "📚 Course Menu") 
-    markup.add("🔑 Đăng ký", "📩 Góp ý/Báo lỗi")
+    if utils.PORTAL_ENABLED:
+        markup.add("🏛️ Portal Menu", "📚 Course Menu")
+        markup.add("🔑 Đăng ký", "📩 Góp ý/Báo lỗi")
+    else:
+        markup.add("📚 Course Menu", "📩 Góp ý/Báo lỗi")
 
     if payosService.payos:
         markup.add("🛠️ Kiểm tra hệ thống", "💰 Donate")
@@ -51,7 +54,10 @@ def courseSubMenu():
     markup = types.ReplyKeyboardMarkup(row_width=3, resize_keyboard=True)
     markup.add("📢 Bật tắt thông báo hằng tuần")
     markup.add("📑 Quét deadline", "🔍 Quét tùy chỉnh")
-    markup.row("🏛️ Portal Menu", "🏠 Menu chính", "📚 Course Menu")
+    if utils.PORTAL_ENABLED:
+        markup.row("🏛️ Portal Menu", "🏠 Menu chính", "📚 Course Menu")
+    else:
+        markup.row("🏠 Menu chính")
     return markup
 
 
@@ -88,15 +94,28 @@ def registerHandlers(bot):
     @bot.message_handler(commands=['start', 'help'])
     @limit
     def welcome(message):
+        features = "Mình sẽ đồng hành cùng bạn trong việc theo dõi lịch học Portal và các deadline từ hệ thống Courses một cách tự động.\n\n"
+        if not utils.PORTAL_ENABLED:
+            features = "Mình giúp bạn theo dõi deadline từ Courses và THNN.\n\n"
         welcomeText = (
             "👋 <b>Chào bạn! Mình là Bot nhắc lịch UTH.</b>\n\n"
-            "Mình sẽ đồng hành cùng bạn trong việc theo dõi lịch học Portal và các deadline từ hệ thống Courses một cách tự động.\n\n"
+            f"{features}"
             "📢 <b>Tham gia nhóm hỗ trợ và nhận cập nhật mới nhất tại:</b>\n"
             "👉 https://t.me/uth_notifier_group\n\n"
             "Bạn hãy chọn các chức năng ở menu bên dưới để bắt đầu trải nghiệm nhé! 😊"
         )
         bot.send_message(message.chat.id, welcomeText, parse_mode="HTML", reply_markup=mainMenu(message.chat.id))
 
+
+    @bot.message_handler(
+        func=lambda m: not utils.PORTAL_ENABLED and m.text in (
+            "🏛️ Portal Menu", "🔔 Bật tắt thông báo lịch", "📅 Lịch hôm nay",
+            "⏭️ Lịch ngày mai", "📆 Lịch ngày tùy chọn", "📅 Lịch cả tuần", "🗓️ Lịch tuần sau",
+        )
+    )
+    @limit
+    def portalPaused(message):
+        bot.send_message(message.chat.id, utils.PORTAL_PAUSED_MESSAGE, reply_markup=mainMenu(message.chat.id))
 
     @bot.message_handler(func=lambda m: m.text == "🏛️ Portal Menu")
     def openPortal(message):
@@ -172,6 +191,9 @@ def registerHandlers(bot):
     @bot.message_handler(func=lambda m: m.text == "🔑 Đăng ký")
     @limit
     def handleRegister(message):
+        if not utils.PORTAL_ENABLED:
+            bot.send_message(message.chat.id, utils.PORTAL_PAUSED_MESSAGE, reply_markup=mainMenu(message.chat.id))
+            return
         msg = bot.send_message(message.chat.id, "🔑 <b>Bắt đầu đăng ký:</b>\n\nBạn vui lòng nhập <b>MSSV</b> của mình nhé:", parse_mode="HTML")
         bot.register_next_step_handler(msg, processMssvStep, bot)
 
@@ -263,6 +285,9 @@ def registerHandlers(bot):
         func=lambda call: bool(call.data) and call.data.startswith("mute_portal_date_")
     )
     def onMutePortalDate(call):
+        if not utils.PORTAL_ENABLED:
+            bot.answer_callback_query(call.id, utils.PORTAL_PAUSED_MESSAGE)
+            return
         handleMutePortalDate(call, bot)
 
     @bot.message_handler(func=lambda m: True)
@@ -271,6 +296,9 @@ def registerHandlers(bot):
         bot.reply_to(message, "⚠️ Lệnh này mình chưa hiểu, bạn vui lòng sử dụng các nút ở menu nhé!", reply_markup=mainMenu(message.chat.id))
 
 def processMssvStep(message, bot):
+    if not utils.PORTAL_ENABLED:
+        bot.send_message(message.chat.id, utils.PORTAL_PAUSED_MESSAGE, reply_markup=mainMenu(message.chat.id))
+        return
     mssv = message.text
     if not mssv or len(mssv) < 5:
         bot.reply_to(message, "Mã số sinh viên có vẻ chưa đúng, bạn vui lòng nhập lại nhé.")
@@ -279,11 +307,17 @@ def processMssvStep(message, bot):
     bot.register_next_step_handler(msg, processPasswordStep, bot, mssv)
 
 def processPasswordStep(message, bot, mssv):
+    if not utils.PORTAL_ENABLED:
+        bot.send_message(message.chat.id, utils.PORTAL_PAUSED_MESSAGE, reply_markup=mainMenu(message.chat.id))
+        return
     pwd = message.text
     dispatchWithStatus(bot, message.chat.id, task.registrationTask, mssv, pwd)
 
 def processCustomDate(message, bot):
     utils.cancelStepTimeout(message.chat.id)
+    if not utils.PORTAL_ENABLED:
+        bot.send_message(message.chat.id, utils.PORTAL_PAUSED_MESSAGE, reply_markup=mainMenu(message.chat.id))
+        return
     try:
         dateStr = message.text
         datetime.strptime(dateStr, "%d/%m/%Y")
