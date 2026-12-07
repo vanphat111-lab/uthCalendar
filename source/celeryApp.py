@@ -37,8 +37,9 @@ app.conf.update(
     enable_utc=True,
     task_routes={
         'tasks.portalTask': {'queue': 'high_priority'},
+        'tasks.portalWeekTask': {'queue': 'high_priority'},
         'tasks.deadlineTask': {'queue': 'high_priority'},
-        'tasks.registrationTask': {'queue': 'high_priority'},
+        'tasks.registrationTask': {'queue': 'portal'},
         'tasks.systemStatusTask': {'queue': 'high_priority'},
         'tasks.donateTask': {'queue': 'high_priority'},
         

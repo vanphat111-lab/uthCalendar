@@ -1,0 +1,15 @@
+FROM mcr.microsoft.com/playwright/python:v1.64.1-noble
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir patchright cryptography==46.0.5
+RUN patchright install chromium
+ARG PORTAL_DEBUG=false
+RUN if [ "$PORTAL_DEBUG" = "true" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends novnc websockify x11vnc xauth xvfb \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
+COPY source/portalChromium.py docker/portal-debug.sh ./
+USER pwuser
+CMD ["python", "portalChromium.py"]
