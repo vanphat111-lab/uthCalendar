@@ -2,8 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # portalService.py
 
-# from curl_cffi import requests
+import base64
 from datetime import datetime, timedelta
+import json
+import time
 import database as db
 import utils
 import redisManager
@@ -44,14 +46,63 @@ def verifyUthCredentials(user, password):
         utils.log("ERROR", f"Lỗi verifyUthCredentials: {e}", exc_info=True)
         return False, "Lỗi kết nối máy chủ trường."
 
+def _parse_jwt_payload(token):
+    parts = token.split(".")
+    if len(parts) != 3 or not all(parts):
+        raise ValueError("Invalid JWT structure")
+
+    payload_b64 = parts[1]
+    padding = "=" * (-len(payload_b64) % 4)
+    decoded = base64.urlsafe_b64decode(payload_b64 + padding)
+    payload = json.loads(decoded.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid JWT payload")
+    return payload
+
+
+def hasPortalToken(chatId):
+    return bool(redisManager.getSession(chatId, 'portal'))
+
+
+def setPortalToken(chatId, rawToken, default_expire=7200):
+    if not rawToken:
+        return False, "❌ Token không được để trống."
+
+    token = str(rawToken).strip().strip('"').strip("'")
+    if token.lower().startswith("bearer "):
+        token = token[7:].strip()
+
+    try:
+        payload = _parse_jwt_payload(token)
+    except Exception:
+        return False, "❌ Token không đúng định dạng JWT."
+
+    exp = payload.get("exp")
+    ttl = default_expire
+    if isinstance(exp, (int, float)):
+        remaining = int(exp) - int(time.time())
+        if remaining <= 0:
+            return False, "❌ Token đã hết hạn. Vui lòng lấy token mới."
+        ttl = max(60, min(remaining, default_expire))
+
+    try:
+        redisManager.saveSession(chatId, 'portal', token, expire=ttl)
+        return True, "✅ Đã lưu token Portal thành công. Bạn có thể xem lịch học ngay bây giờ."
+    except Exception as exc:
+        utils.log("ERROR", f"Lỗi lưu token thủ công cho {chatId}: {exc}")
+        return False, "❌ Không thể lưu token vào Redis. Vui lòng thử lại."
+
+
 def get_classes_by_week(chat_id, user, password, targetDate):
     try:
         date_obj = datetime.strptime(targetDate, "%d/%m/%Y")
         iso_date = date_obj.strftime("%Y-%m-%d")
 
         tk = getValidPortalToken(chat_id, user, password)
-        if not tk: 
-            return False, "AUTH:Sai thông tin đăng nhập"
+        if not tk:
+            if not utils.PORTAL_ENABLED or not user or not password:
+                return False, "TOKEN_REQUIRED:Chưa có token Portal hợp lệ. Hãy lấy token bằng tools/get_token.py rồi gửi /settoken <jwt>."
+            return False, "TOKEN_REQUIRED:Đăng nhập tự động thất bại. Hãy lấy token thủ công rồi gửi /settoken <jwt>."
 
         headers = {
             "authorization": f"Bearer {tk}",
@@ -67,15 +118,23 @@ def get_classes_by_week(chat_id, user, password, targetDate):
             return False, "Không thể kết nối đến máy chủ trường (Hết thời gian chờ). Vui lòng thử lại sau."
 
         if res.status_code == 401:
+            if not utils.PORTAL_ENABLED or not user or not password:
+                redisManager.deleteSession(chat_id, 'portal')
+                return False, "TOKEN_REQUIRED:Token Portal đã hết hạn hoặc bị từ chối. Vui lòng gửi /settoken <jwt> để cập nhật token mới."
+
             utils.log("WARN", f"Token của {chat_id} bị Invalid khi lấy lịch tuần. Đang login lại...")
             tk = redisManager.loginAndSaveToken(chat_id, user, password)
-            if not tk: 
-                return False, "AUTH:Sai thông tin đăng nhập"
-            
+            if not tk:
+                redisManager.deleteSession(chat_id, 'portal')
+                return False, "TOKEN_REQUIRED:Làm mới phiên đăng nhập thất bại. Vui lòng gửi /settoken <jwt> để cập nhật token mới."
+
             headers["authorization"] = f"Bearer {tk}"
             res = utils.safeRequest("GET", url, headers=headers)
             if res is None:
                 return False, "Không thể kết nối đến máy chủ trường sau khi làm mới phiên."
+            if res.status_code == 401:
+                redisManager.deleteSession(chat_id, 'portal')
+                return False, "TOKEN_REQUIRED:Token Portal đã hết hạn hoặc bị từ chối. Vui lòng gửi /settoken <jwt> để cập nhật token mới."
 
         if res.status_code == 500:
             utils.log("ERROR", "Máy chủ Portal trả mã 500 khi lấy lịch tuần")
@@ -133,9 +192,13 @@ def verifyAndSaveUser(chatId, mssv, password):
     return True, "🎉 <b>Đăng ký thành công!</b> Mình sẽ tự động nhắc lịch cho bạn."
 
 
-def getValidPortalToken(chatId, rawUser, rawPass):
+def getValidPortalToken(chatId, rawUser=None, rawPass=None):
     cachedToken = redisManager.getSession(chatId, 'portal')
-    if cachedToken: return cachedToken
+    if cachedToken:
+        return cachedToken
+
+    if not utils.PORTAL_ENABLED or not rawUser or not rawPass:
+        return None
 
     try:
         fakeCaptcha = utils.generateFakeCaptcha()
@@ -161,10 +224,11 @@ def getValidPortalToken(chatId, rawUser, rawPass):
 
 def formatCalendarMessage(chatId, dateStr, isAuto=False):
     u = db.getUserCredentials(chatId)
-    if not u: return "Bạn chưa đăng ký tài khoản!"
-    
-    rawUser = utils.decryptData(u['uth_user'])
-    rawPass = utils.decryptData(u['uth_pass'])
+    if not u and not hasPortalToken(chatId):
+        return "Bạn chưa đăng ký tài khoản hoặc chưa nạp token (/settoken <jwt>)!"
+
+    rawUser = utils.decryptData(u['uth_user']) if u else None
+    rawPass = utils.decryptData(u['uth_pass']) if u else None
 
     classes, error = getClassesByDate(chatId, rawUser, rawPass, dateStr)
     if classes is False:
@@ -200,10 +264,11 @@ def formatCalendarMessage(chatId, dateStr, isAuto=False):
     
 def format_week_calendar_message(chat_id, startDateStr):
     u = db.getUserCredentials(chat_id)
-    if not u: return "⚠️ Bạn chưa đăng ký tài khoản!"
+    if not u and not hasPortalToken(chat_id):
+        return "⚠️ Bạn chưa đăng ký tài khoản hoặc chưa nạp token (/settoken <jwt>)!"
 
-    raw_user = utils.decryptData(u['uth_user'])
-    raw_pass = utils.decryptData(u['uth_pass'])
+    raw_user = utils.decryptData(u['uth_user']) if u else None
+    raw_pass = utils.decryptData(u['uth_pass']) if u else None
     
     now = datetime.strptime(startDateStr, "%d/%m/%Y")
     monday = now - timedelta(days=now.weekday())

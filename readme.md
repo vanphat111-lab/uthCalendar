@@ -81,6 +81,23 @@ Docker Compose sẽ khởi động Telegram Bot, Celery Worker theo từng hàng
 
 ---
 
+## 🔑 Lấy token Portal thủ công trên máy cá nhân
+
+Khi `PORTAL_ENABLED=false` hoặc đăng nhập tự động từ máy chủ bị Cloudflare Turnstile chặn, bạn có thể lấy JWT trên máy cá nhân bằng Patchright (không cài trình duyệt ảo vào image Docker của VPS) rồi nạp qua lệnh bot:
+
+1. Cài công cụ phát triển trên máy cá nhân:
+    ```bash
+    pip install -r requirements-dev.txt
+    patchright install chromium
+    ```
+2. Chạy script lấy token và nhập thông tin đăng nhập (hỗ trợ biến môi trường `UTH_PORTAL_USER` và `UTH_PORTAL_PASS`):
+    ```bash
+    python tools/get_token.py
+    ```
+3. Sao chép dòng `/settoken <jwt>` in ra màn hình và gửi trực tiếp cho bot trên Telegram để lưu phiên vào Redis.
+
+---
+
 ## 🤝 Đóng góp (Contribution)
 
 Dự án được phát triển bởi [**vanphat111**](https://github.com/vanphat111) (sinh viên UTH) với mục đích hỗ trợ cộng đồng. Mọi Pull Request hoặc báo lỗi đều được trân trọng.

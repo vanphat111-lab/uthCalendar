@@ -6,7 +6,7 @@ import os
 import html
 
 from telebot import types
-# import portalService
+import portalService
 import payosService
 import utils
 import teleFunc
@@ -29,6 +29,9 @@ def mainMenu(chatId):
     if utils.PORTAL_ENABLED:
         markup.add("🏛️ Portal Menu", "📚 Course Menu")
         markup.add("🔑 Đăng ký", "📩 Góp ý/Báo lỗi")
+    elif portalService.hasPortalToken(chatId):
+        markup.add("🏛️ Portal Menu", "📚 Course Menu")
+        markup.add("📩 Góp ý/Báo lỗi")
     else:
         markup.add("📚 Course Menu", "📩 Góp ý/Báo lỗi")
 
@@ -66,6 +69,7 @@ def setBotCommands(bot):
         commands = [
             types.BotCommand("start", "🏠 Menu chính"),
             types.BotCommand("login", "🔑 Đăng ký tài khoản"),
+            types.BotCommand("settoken", "🪪 Nhập token Portal thủ công"),
             types.BotCommand("feedback", "📩 Góp ý/Báo lỗi"),
             types.BotCommand("help", "❓ Hướng dẫn sử dụng")
         ]
@@ -108,14 +112,36 @@ def registerHandlers(bot):
 
 
     @bot.message_handler(
-        func=lambda m: not utils.PORTAL_ENABLED and m.text in (
+        func=lambda m: not utils.PORTAL_ENABLED
+        and not portalService.hasPortalToken(m.chat.id)
+        and m.text in (
             "🏛️ Portal Menu", "🔔 Bật tắt thông báo lịch", "📅 Lịch hôm nay",
             "⏭️ Lịch ngày mai", "📆 Lịch ngày tùy chọn", "📅 Lịch cả tuần", "🗓️ Lịch tuần sau",
         )
     )
     @limit
     def portalPaused(message):
-        bot.send_message(message.chat.id, utils.PORTAL_PAUSED_MESSAGE, reply_markup=mainMenu(message.chat.id))
+        bot.send_message(
+            message.chat.id,
+            f"{utils.PORTAL_PAUSED_MESSAGE}\nBạn có thể chạy tools/get_token.py trên máy cá nhân rồi gửi /settoken <jwt> để xem lịch.",
+            reply_markup=mainMenu(message.chat.id),
+        )
+
+    @bot.message_handler(commands=['settoken'])
+    @limit
+    def handleSetToken(message):
+        parts = (message.text or "").split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            bot.reply_to(
+                message,
+                "⚠️ Thiếu token.\nCú pháp: <code>/settoken &lt;jwt&gt;</code>",
+                parse_mode="HTML",
+            )
+            return
+
+        ok, res_msg = portalService.setPortalToken(message.chat.id, parts[1])
+        reply_markup = mainMenu(message.chat.id) if ok else None
+        bot.send_message(message.chat.id, res_msg, reply_markup=reply_markup)
 
     @bot.message_handler(func=lambda m: m.text == "🏛️ Portal Menu")
     def openPortal(message):
@@ -285,7 +311,7 @@ def registerHandlers(bot):
         func=lambda call: bool(call.data) and call.data.startswith("mute_portal_date_")
     )
     def onMutePortalDate(call):
-        if not utils.PORTAL_ENABLED:
+        if not utils.PORTAL_ENABLED and not portalService.hasPortalToken(call.from_user.id):
             bot.answer_callback_query(call.id, utils.PORTAL_PAUSED_MESSAGE)
             return
         handleMutePortalDate(call, bot)
@@ -315,7 +341,7 @@ def processPasswordStep(message, bot, mssv):
 
 def processCustomDate(message, bot):
     utils.cancelStepTimeout(message.chat.id)
-    if not utils.PORTAL_ENABLED:
+    if not utils.PORTAL_ENABLED and not portalService.hasPortalToken(message.chat.id):
         bot.send_message(message.chat.id, utils.PORTAL_PAUSED_MESSAGE, reply_markup=mainMenu(message.chat.id))
         return
     try:

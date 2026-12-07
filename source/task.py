@@ -61,6 +61,14 @@ class TaskStatus:
     def formatErrorMessage(self, text, isAuthError=False):
         refCode = self.getReferenceCode()
 
+        if text.startswith("TOKEN_REQUIRED:"):
+            clean_reason = escape(text.replace("TOKEN_REQUIRED:", "").strip())
+            return (
+                "⚠️ <b>Cần cập nhật token Portal</b>\n\n"
+                f"<blockquote><i>\"{clean_reason}\"</i></blockquote>\n\n"
+                "👉 Hãy chạy <code>tools/get_token.py</code> trên máy cá nhân rồi gửi <code>/settoken &lt;jwt&gt;</code> cho bot."
+            )
+
         if text.startswith("AUTH:") or isAuthError or "Sai thông tin đăng nhập" in text or "Đăng nhập không hợp lệ" in text:
             clean_reason = text.replace("AUTH:", "").strip()
             clean_reason = escape(clean_reason)
@@ -187,7 +195,7 @@ def checkDeadlineResults(status, results):
 @app.task(bind=True, name='tasks.portalTask', queue='high_priority')
 def portalTask(self, chatId, dateStr, statusMessageId=None):
     with workerStatus(self, chatId, statusMessageId) as status:
-        if not utils.PORTAL_ENABLED:
+        if not utils.PORTAL_ENABLED and not portalService.hasPortalToken(chatId):
             status.fail(utils.PORTAL_PAUSED_MESSAGE)
             return
         msg = portalService.formatCalendarMessage(chatId, dateStr)
@@ -241,7 +249,7 @@ def customDeadlineTask(self, chatId, startDateStr, numDays, statusMessageId=None
 @app.task(bind=True, name="tasks.portalWeekTask", queue='high_priority')
 def portalWeekTask(self, chatId, startDateStr, statusMessageId=None):
     with workerStatus(self, chatId, statusMessageId) as status:
-        if not utils.PORTAL_ENABLED:
+        if not utils.PORTAL_ENABLED and not portalService.hasPortalToken(chatId):
             status.fail(utils.PORTAL_PAUSED_MESSAGE)
             return
         msg = portalService.format_week_calendar_message(chatId, startDateStr)
@@ -329,7 +337,7 @@ def periodicCourseTask(self, chatId, statusMessageId=None):
     rate_limit='1/s'
 )
 def periodicPortalTask(self, chatId, dateStr, statusMessageId=None):
-    if not utils.PORTAL_ENABLED:
+    if not utils.PORTAL_ENABLED and not portalService.hasPortalToken(chatId):
         return
 
     with workerStatus(self, chatId, statusMessageId):
