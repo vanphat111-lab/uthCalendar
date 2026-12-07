@@ -209,17 +209,20 @@ def deadlineTask(self, chatId, statusMessageId=None):
         checkDeadlineResults(status, results)
 
 @app.task(bind=True, name='tasks.registrationTask')
-def registrationTask(self, chatId, mssv, password, statusMessageId=None):
+def registrationTask(self, chatId, encryptedUser, encryptedPassword, statusMessageId=None):
     with workerStatus(self, chatId, statusMessageId) as status:
-        if not utils.PORTAL_ENABLED:
-            status.fail(utils.PORTAL_PAUSED_MESSAGE)
+        try:
+            mssv = utils.decryptData(encryptedUser)
+            password = utils.decryptData(encryptedPassword)
+        except Exception:
+            status.fail("Không đọc được dữ liệu đăng ký. Vui lòng dùng /login để thử lại.")
             return
         success, resultMsg = portalService.verifyAndSaveUser(chatId, mssv, password)
         if success:
             resultMsg += "\n\n✅ Tuyệt vời! Bạn đã đăng ký thành công. Bây giờ bạn có thể xem lịch và deadline rồi đó."
             bot.send_message(chatId, resultMsg, parse_mode="HTML")
         else:
-            status.fail(resultMsg, isAuthError=True)
+            status.fail(resultMsg)
 
 @app.task(bind=True, name='tasks.systemStatusTask')
 def systemStatusTask(self, chatId, msgWaitId):
@@ -335,7 +338,7 @@ def periodicPortalTask(self, chatId, dateStr, statusMessageId=None):
     with workerStatus(self, chatId, statusMessageId):
         log("WORKER", f"Đang quét lịch cho user: {chatId}")
         msg = portalService.formatCalendarMessage(chatId, dateStr, isAuto=True)
-        if msg:
+        if msg and not msg.startswith("❌ "):
             markup = None
             targetDate = datetime.strptime(dateStr, "%d/%m/%Y").date()
             today = datetime.now().date()

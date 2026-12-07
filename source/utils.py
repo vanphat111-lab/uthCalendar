@@ -8,8 +8,6 @@ from cryptography.fernet import Fernet
 from dotenv import load_dotenv
 import threading
 import json
-import string
-import random
 from curl_cffi import requests
 import time
 from zoneinfo import ZoneInfo
@@ -93,10 +91,6 @@ def getWeatherByHour(campusCode, targetTimeStr, dateStr):
         log("ERROR", f"Lỗi getWeatherByHour: {e}")
     
     return None
-
-def generateFakeCaptcha(length=30):
-    chars = string.ascii_letters + string.digits + "-_"
-    return ''.join(random.choice(chars) for _ in range(length))
 
 def safeRequest(method, url, use_proxy=True, silent=False, retries=3, **kwargs):
     from warpManager import warp_manager 

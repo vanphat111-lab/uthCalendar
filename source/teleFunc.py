@@ -26,16 +26,12 @@ def getSystemStatus(bot, chatId, msgWaitId):
         rawPass = utils.decryptData(u['uth_pass'])
 
         # Check Portal & Moodle
-        portal_status = "⏸️ Tạm khóa"
+        portal_status = (
+            "✅ Có phiên đã xác thực" if portalService.hasPortalToken(chatId)
+            else "⚠️ Chưa có phiên Portal"
+        )
         portal_latency = "—"
-        portal_notify = "⏸️ Tạm khóa"
-        if utils.PORTAL_ENABLED:
-            start_pt = time.time()
-            portal_ok, portal_msg = portalService.verifyUthCredentials(rawUser, rawPass)
-            pt_lat = round((time.time() - start_pt) * 1000)
-            portal_status = "✅ Hợp lệ" if portal_ok else f"❌ Sai Pass ({portal_msg})"
-            portal_latency = f"{pt_lat}ms" if portal_ok else "ERR"
-            portal_notify = "🔔 Bật" if u['notify_enabled'] else "🔕 Tắt"
+        portal_notify = "🔔 Bật" if u['notify_enabled'] else "🔕 Tắt"
         md_session, md_sesskey = courseService.fetchMoodleSession(rawUser, rawPass)
         moodle_ok = True if md_sesskey else False
 

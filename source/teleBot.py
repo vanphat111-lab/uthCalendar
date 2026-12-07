@@ -6,7 +6,6 @@ import os
 import html
 
 from telebot import types
-# import portalService
 import payosService
 import utils
 import teleFunc
@@ -26,11 +25,8 @@ adminId = admin_security.get_primary_admin_id()
 
 def mainMenu(chatId):
     markup = types.ReplyKeyboardMarkup(row_width=2, resize_keyboard=True)
-    if utils.PORTAL_ENABLED:
-        markup.add("🏛️ Portal Menu", "📚 Course Menu")
-        markup.add("🔑 Đăng ký", "📩 Góp ý/Báo lỗi")
-    else:
-        markup.add("📚 Course Menu", "📩 Góp ý/Báo lỗi")
+    markup.add("🏛️ Portal Menu", "📚 Course Menu")
+    markup.add("🔑 Đăng ký", "📩 Góp ý/Báo lỗi")
 
     if payosService.payos:
         markup.add("🛠️ Kiểm tra hệ thống", "💰 Donate")
@@ -191,8 +187,8 @@ def registerHandlers(bot):
     @bot.message_handler(func=lambda m: m.text == "🔑 Đăng ký")
     @limit
     def handleRegister(message):
-        if not utils.PORTAL_ENABLED:
-            bot.send_message(message.chat.id, utils.PORTAL_PAUSED_MESSAGE, reply_markup=mainMenu(message.chat.id))
+        if message.chat.type != "private":
+            bot.reply_to(message, "Vui lòng dùng /login trong chat riêng với bot.")
             return
         msg = bot.send_message(message.chat.id, "🔑 <b>Bắt đầu đăng ký:</b>\n\nBạn vui lòng nhập <b>MSSV</b> của mình nhé:", parse_mode="HTML")
         bot.register_next_step_handler(msg, processMssvStep, bot)
@@ -296,8 +292,7 @@ def registerHandlers(bot):
         bot.reply_to(message, "⚠️ Lệnh này mình chưa hiểu, bạn vui lòng sử dụng các nút ở menu nhé!", reply_markup=mainMenu(message.chat.id))
 
 def processMssvStep(message, bot):
-    if not utils.PORTAL_ENABLED:
-        bot.send_message(message.chat.id, utils.PORTAL_PAUSED_MESSAGE, reply_markup=mainMenu(message.chat.id))
+    if message.chat.type != "private":
         return
     mssv = message.text
     if not mssv or len(mssv) < 5:
@@ -307,11 +302,12 @@ def processMssvStep(message, bot):
     bot.register_next_step_handler(msg, processPasswordStep, bot, mssv)
 
 def processPasswordStep(message, bot, mssv):
-    if not utils.PORTAL_ENABLED:
-        bot.send_message(message.chat.id, utils.PORTAL_PAUSED_MESSAGE, reply_markup=mainMenu(message.chat.id))
+    if message.chat.type != "private" or not message.text:
         return
     pwd = message.text
-    dispatchWithStatus(bot, message.chat.id, task.registrationTask, mssv, pwd)
+    dispatchWithStatus(
+        bot, message.chat.id, task.registrationTask, utils.encryptData(mssv), utils.encryptData(pwd)
+    )
 
 def processCustomDate(message, bot):
     utils.cancelStepTimeout(message.chat.id)

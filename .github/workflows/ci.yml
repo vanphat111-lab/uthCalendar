@@ -34,6 +34,9 @@ jobs:
       - name: Check Python syntax
         run: python -m compileall -q source
 
+      - name: Run Portal unit tests
+        run: python -m unittest discover -s tests -p '*_test.py'
+
 
   compose-check:
     name: Docker Compose validation
@@ -67,8 +70,11 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@v6
 
-      - name: Build Docker image
+      - name: Build bot and Celery image
         run: docker build -t uth-calendar:ci .
+
+      - name: Build Portal Chromium worker image
+        run: docker build -f Dockerfile.portal-auth -t uth-calendar:portal-auth-ci .
 
 
   notify:
