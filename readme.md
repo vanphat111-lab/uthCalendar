@@ -5,7 +5,7 @@
 [![Celery](https://img.shields.io/badge/Worker-Celery-green?logo=celery)](https://docs.celeryq.dev/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
 
-Một trợ lý Telegram tự động dành cho sinh viên **Đại học Giao thông Vận tải TP.HCM (UTH)** quản lý lịch học và deadline tự động. Hệ thống được triển khai theo kiến trúc nhiều dịch vụ, phân tách Telegram Bot, Celery Worker, Celery Beat, PostgreSQL, Redis và lớp kết nối mạng thông qua Docker Compose.
+Một trợ lý Telegram tự động dành cho sinh viên **Đại học Giao thông Vận tải TP.HCM (UTH)** quản lý lịch học và deadline tự động. Hệ thống được triển khai theo kiến trúc nhiều dịch vụ, phân tách Telegram Bot, Celery Worker, Celery Beat, Chromium worker, PostgreSQL, Redis và Cloudflare WARP thông qua Docker Compose.
 
 ## 🚀 Tính năng nổi bật
 
@@ -16,7 +16,7 @@ Một trợ lý Telegram tự động dành cho sinh viên **Đại học Giao t
 * 💰 **Ủng hộ (Donate) tự động:** Hỗ trợ tạo mã VietQR động theo định mức hoặc số tiền tùy chọn qua cổng PayOS.
 * 🛡️ **Kiểm tra cấu hình khi khởi động:** Tự động kiểm tra các biến môi trường bắt buộc và dừng hệ thống nếu cấu hình chưa đầy đủ.
 * 🛑 **Cảnh báo Tạm ngưng:** Tự động nhận diện và hiển thị trạng thái môn học bị tạm nghỉ từ hệ thống Portal.
-* 🔐 **Cơ chế Auto-Relogin:** Tự động gia hạn Session và làm mới Sesskey khi hết hạn để đảm bảo dữ liệu luôn cập nhật.
+* 🔐 **Tự làm mới phiên** giúp bot lấy token Portal mới và làm mới phiên Courses khi hết hạn.
 * 🔒 **Bảo mật dữ liệu:** Mã hóa xác thực thông tin đăng nhập bằng Fernet trước khi lưu vào PostgreSQL.
 * ⚡ **Xử lý bất đồng bộ:** Sử dụng Celery và Redis để phân tách các tác vụ quét dữ liệu nặng, giúp Bot phản hồi nhanh.
 * 🧹 **Tự động dọn tài khoản không còn sử dụng:** Định kỳ yêu cầu người dùng xác nhận tiếp tục sử dụng; dữ liệu tài khoản không phản hồi trong thời hạn quy định sẽ được xóa.
@@ -28,30 +28,37 @@ Một trợ lý Telegram tự động dành cho sinh viên **Đại học Giao t
 * **Task Queue:** Celery (Distributed Task Queue)
 * **Broker & Cache:** Redis
 * **Database:** PostgreSQL
+* **Đăng nhập Portal** qua Chromium và Patchright
 * **Security:** `cryptography` — Fernet authenticated encryption
 * **Deployment:** Docker & Docker Compose
 
 ---
 
+## 🔑 Đăng nhập và lấy lịch Portal
+
+1. Gửi `/login` trong chat riêng với bot, rồi nhập MSSV và mật khẩu Portal.
+2. Celery gửi thông tin đăng nhập đã mã hóa bằng Fernet tới Chromium worker `portal_auth` qua mạng nội bộ Docker. Worker đăng nhập Portal và trả JWT để lưu phiên trong Redis.
+3. Khi xem lịch hoặc gửi nhắc lịch, Celery dùng JWT làm Bearer token để gọi API `lichTuan` của trường. Nếu chưa có token hợp lệ hoặc API trả HTTP `401`, Celery gọi Chromium worker để đăng nhập lại.
+
+---
+
 ## ⚙️ Cấu hình hệ thống
 
-Chuẩn bị file `.env` với các tham số cấu hình dưới đây để vận hành hệ thống:
+Tạo file `.env` cạnh [docker-compose.yml](docker-compose.yml).
 
 ### 1. Cấu hình cốt lõi (Bắt buộc)
+
 | Biến | Mô tả |
 | :--- | :--- |
 | `TELE_TOKEN` | API Token của Bot lấy từ @BotFather |
 | `ADMIN_ID` | ID Telegram của admin chính, dùng để nhận báo lỗi và góp ý |
-| `ADMIN_CHAT_IDS` | Danh sách Telegram ID được phép sử dụng Admin Panel, phân tách bằng dấu phẩy |
-| `DB_HOST` | Địa chỉ kết nối host của PostgreSQL |
+| `DB_HOST` | Dùng `uth_db` với PostgreSQL đi kèm Compose |
 | `DB_NAME` | Tên cơ sở dữ liệu hệ thống |
 | `DB_USER` | Tên người dùng quyền cấu hình Database |
 | `DB_PASS` | Mật khẩu truy cập Database |
-| `CELERY_BROKER_URL` | URL kết nối hàng đợi Redis (Ví dụ: `redis://uth_redis:6379/0`) |
-| `ENCRYPTION_KEY` | Khóa Fernet dùng để mã hóa thông tin đăng nhập trước khi lưu vào CSDL |
+| `ENCRYPTION_KEY` | Khóa Fernet dùng chung cho bot, Celery và Chromium worker để mã hóa thông tin đăng nhập và token |
 
 ### 2. Cấu hình tính năng mở rộng (Tùy chọn)
-*Nếu thiếu các biến này, chức năng tương ứng sẽ bị vô hiệu hóa hoặc không xuất hiện trên menu.*
 
 | Biến | Mô tả | Chức năng ảnh hưởng |
 | :--- | :--- | :--- |
@@ -59,25 +66,54 @@ Chuẩn bị file `.env` với các tham số cấu hình dưới đây để v�
 | `PAYOS_CLIENT_ID` | Client ID được cấp từ ứng dụng PayOS cá nhân | Khởi tạo cổng nhận Donate tự động |
 | `PAYOS_API_KEY` | API Key kết nối cổng thanh toán của PayOS | Khởi tạo cổng nhận Donate tự động |
 | `PAYOS_CHECKSUM_KEY` | Checksum Key dùng để xác thực gói tin bảo mật PayOS | Khởi tạo cổng nhận Donate tự động |
+| `PORTAL_BROWSER_PROXIES` | Danh sách proxy SOCKS5, phân tách bằng dấu phẩy. Mặc định dùng `socks5://uth_warp:1080,socks5://uth_warp_2:1080` | Kết nối từ Chromium tới Portal |
+
+Compose cấu hình Redis broker tại `redis://uth_redis:6379/0` và địa chỉ đăng nhập nội bộ tại `http://portal_auth:8080/login`.
 
 ---
 
 ## 📦 Hướng dẫn triển khai (Docker)
 
-Sử dụng Docker Compose để triển khai nhanh toàn bộ hạ tầng:
+Máy chủ cần Docker Compose và thiết bị `/dev/net/tun` cho Cloudflare WARP.
 
-1. **Tải mã nguồn:**
+1. **Tải mã nguồn.**
     ```bash
     git clone https://github.com/vanphat111-lab/uthCalendar.git
     cd uthCalendar
     ```
-2. **Thiết lập môi trường:** Tạo file `.env` và cấu hình các biến môi trường cần thiết theo bảng hướng dẫn phía trên.
-3. **Khởi chạy hệ thống:**
+2. **Thiết lập môi trường.** Tạo file `.env` và điền các biến theo bảng trên.
+3. **Khởi chạy hệ thống bằng các image đã phát hành.**
     ```bash
-    docker compose up -d --build
+    docker compose pull
+    docker compose up -d --no-build
+    docker compose ps
     ```
 
-Docker Compose sẽ khởi động Telegram Bot, Celery Worker theo từng hàng đợi, Celery Beat, PostgreSQL, Redis và Cloudflare WARP.
+| Image | Dịch vụ |
+| :--- | :--- |
+| `vanphat111/uth-calendar:latest` | Telegram bot, `worker_vip`, `worker_low` và Celery Beat |
+| `vanphat111/uth-calendar:portal-auth-latest` | Chromium worker `portal_auth` |
+
+Sau khi CD publish bản mới, cập nhật cấu hình Compose và tải hai image ứng dụng.
+
+```bash
+git pull --ff-only
+docker compose pull uth_bot portal_auth
+docker compose up -d --no-build
+```
+
+Xem log khi kiểm tra yêu cầu `/login`.
+
+```bash
+docker compose logs -f uth_bot worker_low portal_auth
+```
+
+---
+
+## ⚙️ CI/CD
+
+- CI kiểm tra cú pháp Python, chạy lệnh unit test Portal, kiểm tra Compose và build cả hai image. [Workflow CI](.github/workflows/ci.yml)
+- CD chạy khi có push lên `main`. Image bot và Celery có tag `latest` và `sha-<sha>`. Image Chromium worker có tag `portal-auth-latest` và `portal-auth-sha-<sha>`. [Workflow CD](.github/workflows/cd.yml)
 
 ---
 
@@ -89,5 +125,9 @@ Dự án được phát triển bởi [**vanphat111**](https://github.com/vanpha
 2. Tạo branch mới: `git checkout -b feature/AmazingFeature`
 3. Commit thay đổi: `git commit -m 'feat: add some AmazingFeature'`
 4. Gửi Pull Request.
+
+### Lời cảm ơn
+
+Cảm ơn [qivarnq3g](https://github.com/qivarnq3g) đã đóng góp logic đăng nhập Portal và lấy token qua Chromium.
 
 **Link dự án:** [https://github.com/vanphat111-lab/uthCalendar](https://github.com/vanphat111-lab/uthCalendar)

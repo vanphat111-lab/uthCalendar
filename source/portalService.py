@@ -2,97 +2,184 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # portalService.py
 
-# from curl_cffi import requests
+import base64
 from datetime import datetime, timedelta
+import json
+import math
+import time
+
+from redis.exceptions import RedisError
+
+import portalAuth
 import database as db
 import utils
 import redisManager
 
-# session = requests.Session(impersonate="chrome110")
+SCHEDULE_URL = "https://portal.ut.edu.vn/api/v1/lichhoc/lichTuan"
+
 
 def verifyUthCredentials(user, password):
+    token, message = _login(user, password)
+    return bool(token), message
+
+
+def _schedule_request(token, date):
+    return utils.safeRequest(
+        "GET",
+        f"{SCHEDULE_URL}?date={date}",
+        headers={
+            "authorization": f"Bearer {token}",
+            "Referer": "https://portal.ut.edu.vn/calendar",
+        },
+        allow_redirects=False,
+    )
+
+
+def _login(user, password, on_rate_limit=None):
+    if not user or not password:
+        return None, "Bạn chưa đăng ký tài khoản Portal."
+    login_response = portalAuth.request_login(user, password)
+    token, message = portalAuth.read_login(login_response)
+    if message == portalAuth.LIMITED and on_rate_limit:
+        on_rate_limit(login_response.get("retry_after"))
+    if not token:
+        utils.log("WARN", f"Xác thực Portal chưa thành công: {message}")
+        return None, message
+    if not _token_ttl(token):
+        utils.log("WARN", "Portal trả token thiếu hạn dùng hợp lệ.")
+        return None, portalAuth.UNEXPECTED
+
+    return token, message
+
+
+def _parse_jwt_payload(token):
+    parts = token.split(".")
+    if len(parts) != 3 or not all(parts):
+        raise ValueError("Invalid JWT structure")
+
+    payload_b64 = parts[1]
+    padding = "=" * (-len(payload_b64) % 4)
+    decoded = base64.urlsafe_b64decode(payload_b64 + padding)
+    payload = json.loads(decoded.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid JWT payload")
+    return payload
+
+
+def _token_ttl(token):
     try:
-        fakeCaptcha = utils.generateFakeCaptcha()
-        url = f"https://portal.ut.edu.vn/api/v1/user/login?g-recaptcha-response={fakeCaptcha}" 
+        exp = _parse_jwt_payload(token).get("exp")
+        if type(exp) not in (int, float) or not math.isfinite(exp):
+            return 0
+        return max(0, min(7200, int(exp - time.time())))
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
-        r = utils.safeRequest("POST", url, json={"username": user, "password": password})
-        if r is None:
-            return False, "Không thể kết nối đến máy chủ trường (Hết thời gian chờ). Vui lòng thử lại sau."
 
-        if r.status_code == 500:
-            utils.log("ERROR", "Máy chủ Portal trường trả mã 500 (Mất kết nối backend/API)")
-            return False, "Máy chủ cổng trường đang gặp sự cố kết nối nội bộ (Mã lỗi 500). Vui lòng thử lại sau ít phút."
+def _cached_token(chat_id):
+    entry = redisManager.getSession(chat_id, "portal")
+    if isinstance(entry, str):
+        return entry or None
+    if not isinstance(entry, dict) or not entry.get("encrypted_token"):
+        return None
+    try:
+        token = utils.decryptData(entry["encrypted_token"])
+        return token if _token_ttl(token) else None
+    except Exception:
+        utils.log("WARN", "Không đọc được phiên Portal đã lưu.")
+        return None
 
-        if r.status_code in (502, 503, 504):
-            utils.log("WARN", f"Máy chủ Portal trường bảo trì/quá tải ({r.status_code})")
-            return False, f"Cổng đào tạo trường đang bảo trì hoặc quá tải (Mã HTTP: {r.status_code})."
 
-        try:
-            data = r.json()
-        except Exception:
-            utils.log("ERROR", f"Server không trả về JSON. Mã lỗi HTTP: {r.status_code}. Nội dung: {r.text[:500]}")
-            return False, f"Phản hồi từ cổng trường không hợp lệ (Mã HTTP: {r.status_code})."
+def _save_token(chat_id, token):
+    ttl = _token_ttl(token)
+    if ttl:
+        redisManager.saveSession(chat_id, "portal", {"encrypted_token": utils.encryptData(token)}, expire=ttl)
 
-        utils.log("INFO", f"Portal trả về: {data.get('message')}")
-        
-        if r.status_code == 200 and data.get("token"): 
-            return True, "Thành công"
 
-        school_msg = data.get("message") or "Sai thông tin đăng nhập"
-        return False, school_msg
-    except Exception as e: 
-        utils.log("ERROR", f"Lỗi verifyUthCredentials: {e}", exc_info=True)
-        return False, "Lỗi kết nối máy chủ trường."
+def hasPortalToken(chatId):
+    return bool(_cached_token(chatId))
+
+
+def _session(chat_id, user, password, rejected=None):
+    try:
+        token = _cached_token(chat_id)
+        if token and token != rejected:
+            return token, None
+        lock = redisManager.redisClient.lock(f"portal:login:{chat_id}", timeout=85, blocking_timeout=1)
+        with lock:
+            token = _cached_token(chat_id)
+            if token and token != rejected:
+                return token, None
+            if rejected:
+                redisManager.deleteSession(chat_id, "portal")
+            blocked = redisManager.redisClient.get(f"portal:login-status:{chat_id}")
+            if blocked in (portalAuth.CHALLENGE, portalAuth.INVALID, portalAuth.LIMITED):
+                return None, blocked
+            token, message = _login(
+                user, password, lambda header: _record_rate_limit(chat_id, header)
+            )
+            if token:
+                _save_token(chat_id, token)
+            elif message in (portalAuth.CHALLENGE, portalAuth.INVALID):
+                redisManager.redisClient.set(f"portal:login-status:{chat_id}", message)
+            return token, message
+    except RedisError:
+        return None, "Phiên Portal đang được cập nhật hoặc Redis chưa sẵn sàng. Vui lòng thử lại sau."
+
+
+def _record_rate_limit(chat_id, header):
+    redisManager.redisClient.set(
+        f"portal:login-status:{chat_id}", portalAuth.LIMITED, ex=portalAuth.retry_delay(header)
+    )
+
+
+def _invalidate_token(chat_id, rejected):
+    try:
+        lock = redisManager.redisClient.lock(f"portal:login:{chat_id}", timeout=85, blocking_timeout=1)
+        with lock:
+            if _cached_token(chat_id) == rejected:
+                redisManager.deleteSession(chat_id, "portal")
+    except RedisError:
+        utils.log("WARN", "Không thể xóa phiên Portal bị từ chối.")
+
 
 def get_classes_by_week(chat_id, user, password, targetDate):
     try:
-        date_obj = datetime.strptime(targetDate, "%d/%m/%Y")
-        iso_date = date_obj.strftime("%Y-%m-%d")
+        date = datetime.strptime(targetDate, "%d/%m/%Y").date().isoformat()
+        token, message = _session(chat_id, user, password)
+        if not token:
+            return False, message
 
-        tk = getValidPortalToken(chat_id, user, password)
-        if not tk: 
-            return False, "AUTH:Sai thông tin đăng nhập"
-
-        headers = {
-            "authorization": f"Bearer {tk}",
-            "Referer": "https://portal.ut.edu.vn/calendar",
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36",
-            "accept": "application/json, text/plain, */*"
-        }
-
-        url = f"https://portal.ut.edu.vn/api/v1/lichhoc/lichTuan?date={iso_date}"
-        res = utils.safeRequest("GET", url, headers=headers)
-
-        if res is None:
-            return False, "Không thể kết nối đến máy chủ trường (Hết thời gian chờ). Vui lòng thử lại sau."
-
-        if res.status_code == 401:
-            utils.log("WARN", f"Token của {chat_id} bị Invalid khi lấy lịch tuần. Đang login lại...")
-            tk = redisManager.loginAndSaveToken(chat_id, user, password)
-            if not tk: 
-                return False, "AUTH:Sai thông tin đăng nhập"
-            
-            headers["authorization"] = f"Bearer {tk}"
-            res = utils.safeRequest("GET", url, headers=headers)
-            if res is None:
+        response = _schedule_request(token, date)
+        if response is not None and response.status_code == 401:
+            token, message = _session(chat_id, user, password, rejected=token)
+            if not token:
+                return False, message
+            response = _schedule_request(token, date)
+            if response is None:
                 return False, "Không thể kết nối đến máy chủ trường sau khi làm mới phiên."
 
-        if res.status_code == 500:
-            utils.log("ERROR", "Máy chủ Portal trả mã 500 khi lấy lịch tuần")
+        if response is None:
+            return False, "Không thể kết nối đến máy chủ trường (Hết thời gian chờ). Vui lòng thử lại sau."
+        if response.status_code == 401:
+            _invalidate_token(chat_id, token)
+            return False, portalAuth.UNEXPECTED
+        if response.status_code == 429:
+            return False, portalAuth.LIMITED
+        if response.status_code == 500:
             return False, "Máy chủ cổng trường đang gặp sự cố kết nối nội bộ (Mã lỗi 500). Vui lòng thử lại sau ít phút."
+        if response.status_code in (502, 503, 504):
+            return False, f"Cổng đào tạo trường đang bảo trì hoặc quá tải (Mã HTTP: {response.status_code})."
+        if response.status_code == 200:
+            data = response.json()
+            if isinstance(data, dict) and data.get("success") is not False:
+                classes = data.get("body", [])
+                if isinstance(classes, list):
+                    return classes, None
+        return False, f"Portal chưa trả được lịch học (HTTP {response.status_code})."
+    except (ValueError, TypeError):
+        return False, "Dữ liệu lịch học Portal không hợp lệ."
 
-        if res.status_code in (502, 503, 504):
-            return False, f"Cổng đào tạo trường đang bảo trì hoặc quá tải (Mã HTTP: {res.status_code})."
-
-        if res.status_code == 200:
-            data = res.json().get("body", [])
-            return data, None
-
-        return False, f"Lỗi không xác định từ máy chủ trường (Mã: {res.status_code})"
-
-    except Exception as e:
-        utils.log("ERROR", f"Lỗi get_classes_by_week: {e}", exc_info=True)
-        return False, "Lỗi hệ thống không xác định khi lấy lịch tuần."
 
 def getClassesByDate(chatId, user, password, targetDate):
     try:
@@ -110,61 +197,36 @@ def getClassesByDate(chatId, user, password, targetDate):
         return False, "Lỗi hệ thống không xác định. Vui lòng thử lại sau ít phút."
     
 def verifyAndSaveUser(chatId, mssv, password):
-    isValid, reason = verifyUthCredentials(mssv, password)
-
-    if not isValid:
-        utils.log("WARN", f"User {chatId} đăng ký thất bại: {reason}")
-        return False, reason
-
-    encryptedUser = utils.encryptData(mssv)
-    encryptedPassword = utils.encryptData(password)
-
-    saved = db.upsertUserCredentials(
-        chatId,
-        encryptedUser,
-        encryptedPassword
-    )
-
-    if not saved:
-        utils.log("ERROR", f"Không thể lưu tài khoản của user {chatId}")
-        return False, "Lỗi cơ sở dữ liệu: Không thể lưu tài khoản."
-
-    utils.log("SUCCESS", f"User {chatId} đã đăng ký thành công")
-    return True, "🎉 <b>Đăng ký thành công!</b> Mình sẽ tự động nhắc lịch cho bạn."
-
-
-def getValidPortalToken(chatId, rawUser, rawPass):
-    cachedToken = redisManager.getSession(chatId, 'portal')
-    if cachedToken: return cachedToken
-
     try:
-        fakeCaptcha = utils.generateFakeCaptcha()
-        url = f"https://portal.ut.edu.vn/api/v1/user/login?g-recaptcha-response={fakeCaptcha}"
-        r = utils.safeRequest("POST", url, json={"username": rawUser, "password": rawPass})
-        if r is None or r.status_code != 200:
-            return None
+        lock = redisManager.redisClient.lock(f"portal:login:{chatId}", timeout=85, blocking_timeout=1)
+        with lock:
+            if redisManager.redisClient.get(f"portal:login-status:{chatId}") == portalAuth.LIMITED:
+                return False, portalAuth.LIMITED
+            token, message = _login(mssv, password, lambda header: _record_rate_limit(chatId, header))
+            if not token:
+                return False, message
+            if not db.upsertUserCredentials(chatId, utils.encryptData(mssv), utils.encryptData(password)):
+                return False, "Lỗi cơ sở dữ liệu: Không thể lưu tài khoản."
+            redisManager.deleteSession(chatId, "portal")
+            redisManager.redisClient.delete(f"portal:login-status:{chatId}")
+            _save_token(chatId, token)
+            return True, "🎉 <b>Đăng ký thành công!</b> Mình sẽ tự động nhắc lịch cho bạn."
+    except RedisError:
+        return False, "Phiên Portal đang được cập nhật hoặc Redis chưa sẵn sàng. Vui lòng thử lại sau."
 
-        try:
-            res_data = r.json()
-        except Exception:
-            utils.log("ERROR", f"Server không trả về JSON. Mã lỗi HTTP: {r.status_code}. Nội dung: {r.text[:500]}")
-            return None
 
-        token = res_data.get("token")
-        utils.log("INFO", f"Portal trả về: {res_data.get('message')}")
-        if token:
-            redisManager.saveSession(chatId, 'portal', token, expire=7200)
-            return token
-    except Exception as e:
-        utils.log("ERROR", f"Lỗi Server Portal: {e}", exc_info=True)
-    return None
+def getValidPortalToken(chatId, rawUser=None, rawPass=None):
+    token, _ = _session(chatId, rawUser, rawPass)
+    return token
+
 
 def formatCalendarMessage(chatId, dateStr, isAuto=False):
     u = db.getUserCredentials(chatId)
-    if not u: return "Bạn chưa đăng ký tài khoản!"
-    
-    rawUser = utils.decryptData(u['uth_user'])
-    rawPass = utils.decryptData(u['uth_pass'])
+    if not u:
+        return "❌ Bạn chưa đăng ký tài khoản Portal."
+
+    rawUser = utils.decryptData(u['uth_user']) if u else None
+    rawPass = utils.decryptData(u['uth_pass']) if u else None
 
     classes, error = getClassesByDate(chatId, rawUser, rawPass, dateStr)
     if classes is False:
@@ -200,10 +262,11 @@ def formatCalendarMessage(chatId, dateStr, isAuto=False):
     
 def format_week_calendar_message(chat_id, startDateStr):
     u = db.getUserCredentials(chat_id)
-    if not u: return "⚠️ Bạn chưa đăng ký tài khoản!"
+    if not u:
+        return "❌ Bạn chưa đăng ký tài khoản Portal."
 
-    raw_user = utils.decryptData(u['uth_user'])
-    raw_pass = utils.decryptData(u['uth_pass'])
+    raw_user = utils.decryptData(u['uth_user']) if u else None
+    raw_pass = utils.decryptData(u['uth_pass']) if u else None
     
     now = datetime.strptime(startDateStr, "%d/%m/%Y")
     monday = now - timedelta(days=now.weekday())
@@ -211,7 +274,7 @@ def format_week_calendar_message(chat_id, startDateStr):
     data, error = get_classes_by_week(chat_id, raw_user, raw_pass, startDateStr)
     
     if data is False:
-        return f"❌ <b>Có lỗi xảy ra:</b>\n{error}"
+        return f"❌ {error}"
     
     if not data:
         return f"🎉 Tuần từ {monday.strftime('%d/%m')} bạn không có lịch học nào cả. Nghỉ ngơi nhé!"

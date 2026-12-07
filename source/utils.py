@@ -8,8 +8,6 @@ from cryptography.fernet import Fernet
 from dotenv import load_dotenv
 import threading
 import json
-import string
-import random
 from curl_cffi import requests
 import time
 from zoneinfo import ZoneInfo
@@ -21,8 +19,6 @@ cipherSuite = Fernet(encryptionKey.encode()) if encryptionKey else None
 WARP_PROXY = os.getenv("WARP_PROXY_URL", "socks5://uth_warp:1080")
 TZ_NAME = os.getenv("TZ", "Asia/Ho_Chi_Minh").strip()
 APP_TZ = ZoneInfo(TZ_NAME)
-PORTAL_ENABLED = os.getenv("PORTAL_ENABLED", "false").strip().lower() == "true"
-PORTAL_PAUSED_MESSAGE = "Portal đang tạm khóa để bảo trì."
 
 os.environ["TZ"] = TZ_NAME
 time.tzset()
@@ -93,10 +89,6 @@ def getWeatherByHour(campusCode, targetTimeStr, dateStr):
         log("ERROR", f"Lỗi getWeatherByHour: {e}")
     
     return None
-
-def generateFakeCaptcha(length=30):
-    chars = string.ascii_letters + string.digits + "-_"
-    return ''.join(random.choice(chars) for _ in range(length))
 
 def safeRequest(method, url, use_proxy=True, silent=False, retries=3, **kwargs):
     from warpManager import warp_manager 
