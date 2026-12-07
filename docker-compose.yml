@@ -102,7 +102,7 @@ services:
       - WARP_PROXIES=socks5://uth_warp:1080,socks5://uth_warp_2:1080
 
   portal_auth:
-    image: ${UTH_PORTAL_AUTH_IMAGE:-vanphat111/uth-calendar:portal-auth-latest}
+    image: vanphat111/uth-calendar:portal-auth-latest
     build:
       context: .
       dockerfile: Dockerfile.portal-auth

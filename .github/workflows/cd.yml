@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   publish-image:
-    name: Build and publish Docker image
+    name: Build and publish Docker images
     runs-on: ubuntu-latest
 
     steps:
@@ -26,7 +26,27 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Generate Docker metadata
+      - name: Generate Portal Chromium worker metadata
+        id: portal-meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ secrets.DOCKERHUB_USERNAME }}/uth-calendar
+          tags: |
+            type=raw,value=portal-auth-latest
+            type=sha,prefix=portal-auth-sha-
+
+      - name: Build and push Portal Chromium worker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.portal-auth
+          push: true
+          tags: ${{ steps.portal-meta.outputs.tags }}
+          labels: ${{ steps.portal-meta.outputs.labels }}
+          cache-from: type=gha,scope=portal-auth
+          cache-to: type=gha,scope=portal-auth,mode=max
+
+      - name: Generate bot and Celery metadata
         id: meta
         uses: docker/metadata-action@v5
         with:
@@ -35,7 +55,7 @@ jobs:
             type=raw,value=latest
             type=sha,prefix=sha-
 
-      - name: Build and push Docker image
+      - name: Build and push bot and Celery image
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -82,6 +102,8 @@ jobs:
           Docker tags:
           latest
           sha-${COMMIT_SHORT}
+          portal-auth-latest
+          portal-auth-sha-${COMMIT_SHORT}
 
           Image:
           ${{ secrets.DOCKERHUB_USERNAME }}/uth-calendar" \
