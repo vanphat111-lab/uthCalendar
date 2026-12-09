@@ -73,6 +73,9 @@ jobs:
       - name: Build bot and Celery image
         run: docker build -t uth-calendar:ci .
 
+      - name: Build Portal Chromium worker image
+        run: docker build -f Dockerfile.portal-auth -t uth-calendar:portal-auth-ci .
+
 
   notify:
     name: Telegram notification
