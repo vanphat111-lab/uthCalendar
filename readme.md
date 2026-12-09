@@ -5,7 +5,7 @@
 [![Celery](https://img.shields.io/badge/Worker-Celery-green?logo=celery)](https://docs.celeryq.dev/)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](https://www.gnu.org/licenses/gpl-3.0.html)
 
-Một trợ lý Telegram tự động dành cho sinh viên **Đại học Giao thông Vận tải TP.HCM (UTH)** quản lý lịch học và deadline tự động. Hệ thống được triển khai theo kiến trúc nhiều dịch vụ, phân tách Telegram Bot, Celery Worker, Celery Beat, Chromium worker, PostgreSQL, Redis và Cloudflare WARP thông qua Docker Compose.
+Một trợ lý Telegram tự động dành cho sinh viên **Đại học Giao thông Vận tải TP.HCM (UTH)** quản lý lịch học và deadline tự động. Docker Compose chạy Telegram Bot, Celery Worker, Celery Beat, PostgreSQL, Redis và Cloudflare WARP.
 
 ## 🚀 Tính năng nổi bật
 
@@ -28,7 +28,7 @@ Một trợ lý Telegram tự động dành cho sinh viên **Đại học Giao t
 * **Task Queue:** Celery (Distributed Task Queue)
 * **Broker & Cache:** Redis
 * **Database:** PostgreSQL
-* **Đăng nhập Portal** qua Chromium và Patchright
+* **Đăng nhập và lấy lịch** qua API Android UTH
 * **Security:** `cryptography` — Fernet authenticated encryption
 * **Deployment:** Docker & Docker Compose
 
@@ -37,8 +37,14 @@ Một trợ lý Telegram tự động dành cho sinh viên **Đại học Giao t
 ## 🔑 Đăng nhập và lấy lịch Portal
 
 1. Gửi `/login` trong chat riêng với bot, rồi nhập MSSV và mật khẩu Portal.
-2. Celery gửi thông tin đăng nhập đã mã hóa bằng Fernet tới Chromium worker `portal_auth` qua mạng nội bộ Docker. Worker đăng nhập Portal và trả JWT để lưu phiên trong Redis.
-3. Khi xem lịch hoặc gửi nhắc lịch, Celery dùng JWT làm Bearer token để gọi API `lichTuan` của trường. Nếu chưa có token hợp lệ hoặc API trả HTTP `401`, Celery gọi Chromium worker để đăng nhập lại.
+2. Celery đăng nhập qua API Android UTH bằng hồ sơ thiết bị có sẵn trong mã nguồn. JWT được mã hóa bằng Fernet và lưu trong Redis đến hạn của token.
+3. Lịch ngày và nhắc lịch dùng `lichhoc/ngay`. Lịch tuần dùng `lichhoc/tuan`. Celery đăng nhập lại khi token hết hạn hoặc API trả HTTP `401`.
+
+### Cấu hình API Android UTH
+
+Địa chỉ API, User-Agent và hồ sơ thiết bị được khai báo trong mã nguồn. Bot tự tạo `deviceId` cố định cho mỗi tài khoản liên kết. Các request đăng nhập và lấy lịch dùng proxy do `safeRequest` chọn từ cấu hình WARP.
+
+Dùng tài khoản SV thử nghiệm để kiểm tra `/login`, lịch hôm nay, lịch tuần và nội dung nhắc lịch. Nếu UTH yêu cầu OTP hoặc trả về trang xác minh, bot sẽ báo cần xác thực qua UTH. [Tài liệu API Android](docs/API_UTH_ANDROID.md)
 
 ---
 
@@ -56,7 +62,7 @@ Tạo file `.env` cạnh [docker-compose.yml](docker-compose.yml).
 | `DB_NAME` | Tên cơ sở dữ liệu hệ thống |
 | `DB_USER` | Tên người dùng quyền cấu hình Database |
 | `DB_PASS` | Mật khẩu truy cập Database |
-| `ENCRYPTION_KEY` | Khóa Fernet dùng chung cho bot, Celery và Chromium worker để mã hóa thông tin đăng nhập và token |
+| `ENCRYPTION_KEY` | Khóa Fernet dùng chung cho bot và Celery để mã hóa thông tin đăng nhập và token |
 
 ### 2. Cấu hình tính năng mở rộng (Tùy chọn)
 
@@ -66,15 +72,17 @@ Tạo file `.env` cạnh [docker-compose.yml](docker-compose.yml).
 | `PAYOS_CLIENT_ID` | Client ID được cấp từ ứng dụng PayOS cá nhân | Khởi tạo cổng nhận Donate tự động |
 | `PAYOS_API_KEY` | API Key kết nối cổng thanh toán của PayOS | Khởi tạo cổng nhận Donate tự động |
 | `PAYOS_CHECKSUM_KEY` | Checksum Key dùng để xác thực gói tin bảo mật PayOS | Khởi tạo cổng nhận Donate tự động |
-| `PORTAL_BROWSER_PROXIES` | Danh sách proxy SOCKS5, phân tách bằng dấu phẩy. Mặc định dùng `socks5://uth_warp:1080,socks5://uth_warp_2:1080` | Kết nối từ Chromium tới Portal |
+| `CELERY_VIP_CONCURRENCY` | Số tiến trình của worker VIP, mặc định `1` | Tác vụ ưu tiên cao |
+| `CELERY_LOW_CONCURRENCY` | Số tiến trình của worker Low, mặc định `1` | Tác vụ nền và đăng ký |
 
-Compose cấu hình Redis broker tại `redis://uth_redis:6379/0` và địa chỉ đăng nhập nội bộ tại `http://portal_auth:8080/login`.
+Compose cấu hình Redis broker tại `redis://uth_redis:6379/0`.
 
 ---
 
 ## 📦 Hướng dẫn triển khai (Docker)
 
 Máy chủ cần Docker Compose và thiết bị `/dev/net/tun` cho Cloudflare WARP.
+Trên máy chủ 1 CPU, dùng cấu hình mặc định một tiến trình mỗi worker.
 
 1. **Tải mã nguồn.**
     ```bash
@@ -92,28 +100,27 @@ Máy chủ cần Docker Compose và thiết bị `/dev/net/tun` cho Cloudflare W
 | Image | Dịch vụ |
 | :--- | :--- |
 | `vanphat111/uth-calendar:latest` | Telegram bot, `worker_vip`, `worker_low` và Celery Beat |
-| `vanphat111/uth-calendar:portal-auth-latest` | Chromium worker `portal_auth` |
 
-Sau khi CD publish bản mới, cập nhật cấu hình Compose và tải hai image ứng dụng.
+Sau khi CD phát hành bản mới, cập nhật cấu hình Compose và tải image ứng dụng. Khi nâng cấp từ bản dùng Chromium, `--remove-orphans` dọn container dịch vụ cũ của dự án Compose.
 
 ```bash
 git pull --ff-only
-docker compose pull uth_bot portal_auth
-docker compose up -d --no-build
+docker compose pull uth_bot
+docker compose up -d --no-build --remove-orphans
 ```
 
 Xem log khi kiểm tra yêu cầu `/login`.
 
 ```bash
-docker compose logs -f uth_bot worker_low portal_auth
+docker compose logs -f uth_bot worker_low
 ```
 
 ---
 
 ## ⚙️ CI/CD
 
-- CI kiểm tra cú pháp Python, chạy lệnh unit test Portal, kiểm tra Compose và build cả hai image. [Workflow CI](.github/workflows/ci.yml)
-- CD chạy khi có push lên `main`. Image bot và Celery có tag `latest` và `sha-<sha>`. Image Chromium worker có tag `portal-auth-latest` và `portal-auth-sha-<sha>`. [Workflow CD](.github/workflows/cd.yml)
+- CI kiểm tra cú pháp Python, chạy unit test API UTH, kiểm tra Compose và build image ứng dụng. [Workflow CI](.github/workflows/ci.yml)
+- CD chạy khi có push lên `main`. Image bot và Celery có tag `latest` và `sha-<sha>`. [Workflow CD](.github/workflows/cd.yml)
 
 ---
 
@@ -128,6 +135,6 @@ Dự án được phát triển bởi [**vanphat111**](https://github.com/vanpha
 
 ### Lời cảm ơn
 
-Cảm ơn [qivarnq3g](https://github.com/qivarnq3g) đã đóng góp logic đăng nhập Portal và lấy token qua Chromium.
+Cảm ơn qivarnq3g đã đóng góp vào luồng đăng nhập Portal của các phiên bản trước. [GitHub](https://github.com/qivarnq3g)
 
 **Link dự án:** [https://github.com/vanphat111-lab/uthCalendar](https://github.com/vanphat111-lab/uthCalendar)

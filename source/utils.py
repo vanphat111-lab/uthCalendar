@@ -19,8 +19,6 @@ cipherSuite = Fernet(encryptionKey.encode()) if encryptionKey else None
 WARP_PROXY = os.getenv("WARP_PROXY_URL", "socks5://uth_warp:1080")
 TZ_NAME = os.getenv("TZ", "Asia/Ho_Chi_Minh").strip()
 APP_TZ = ZoneInfo(TZ_NAME)
-PORTAL_ENABLED = os.getenv("PORTAL_ENABLED", "false").strip().lower() == "true"
-PORTAL_PAUSED_MESSAGE = "Portal đang tạm khóa để bảo trì."
 
 os.environ["TZ"] = TZ_NAME
 time.tzset()
@@ -92,8 +90,11 @@ def getWeatherByHour(campusCode, targetTimeStr, dateStr):
     
     return None
 
-def safeRequest(method, url, use_proxy=True, silent=False, retries=3, **kwargs):
-    from warpManager import warp_manager 
+def safeRequest(
+    method, url, use_proxy=True, silent=False, retries=3, *,
+    session_factory=None, retry_on_rate_limit=True, **kwargs,
+):
+    from warpManager import warp_manager
     
     headers = kwargs.get("headers", {})
     headers.update({"Connection": "close"})
@@ -102,7 +103,9 @@ def safeRequest(method, url, use_proxy=True, silent=False, retries=3, **kwargs):
     headers.setdefault("Accept", "application/json, text/plain, */*")
     
     kwargs["headers"] = headers
-    kwargs.setdefault("impersonate", "chrome110")
+    if session_factory is None:
+        session_factory = requests.Session
+        kwargs.setdefault("impersonate", "chrome110")
     kwargs.setdefault("timeout", 10)
 
     for attempt in range(retries):
@@ -116,12 +119,12 @@ def safeRequest(method, url, use_proxy=True, silent=False, retries=3, **kwargs):
             kwargs.pop("proxies", None)
 
         try:
-            with requests.Session() as s:
-                response = getattr(s, method.lower())(url, **kwargs)
+            with session_factory() as session:
+                response = session.request(method, url, **kwargs)
                 if not silent: 
                     log(method, f"Thành công: {url}")
                 
-                if response.status_code == 429:
+                if response.status_code == 429 and retry_on_rate_limit:
                     log("WARN", f"Dính lỗi 429 qua {chosen_proxy}. Đang cách ly proxy và thử proxy khác...")
                     warp_manager.mark_blocked(chosen_proxy, reason="429 Too Many Requests", cooldown_seconds=180)
                     time.sleep(1)

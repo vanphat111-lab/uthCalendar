@@ -6,6 +6,7 @@ psycopg2-binary==2.9.11
 pyTelegramBotAPI==4.32.0
 python-dotenv==1.2.2
 redis==7.3.0
+requests[socks]
 schedule==1.2.2
 tzdata==2025.3
 payos

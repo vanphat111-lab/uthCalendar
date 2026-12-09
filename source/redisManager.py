@@ -80,6 +80,8 @@ def delete_all_user_data(chat_id):
     keys = [
         f"auth:portal:{chat_id}",
         f"portal:login-status:{chat_id}",
+        f"auth:portal-mobile:{chat_id}",
+        f"portal-mobile:login-status:{chat_id}",
         f"auth:course:{chat_id}",
         f"auth:thnn:{chat_id}",
         f"spam:ban:{chat_id}",

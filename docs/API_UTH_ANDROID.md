@@ -1,20 +1,38 @@
 # API ứng dụng Android UTH
 
-Tài liệu mô tả giao diện mạng quan sát được trong APK Android `com.uth.app` phiên bản `2.0.26` (build `56`, `prodRelease`). Phân tích tĩnh xác định những gì client khai báo và xử lý. Quyền truy cập, trường bắt buộc, dữ liệu phản hồi thực tế và tuổi thọ phiên cần xác nhận riêng với UTH. API của Portal web và Moodle được ghi tại [API_KNOWLEDGE.md](API_KNOWLEDGE.md).
+Tài liệu mô tả giao diện mạng quan sát được trong APK Android `com.uth.app` phiên bản `2.0.26` (build `56`, `prodRelease`). Phân tích tĩnh xác định những gì client khai báo và xử lý. **Các mục có đánh dấu ✅ đã được xác nhận bằng kiểm thử thực tế trên một tài khoản SV vào ngày 08/12/2026.** API của Portal web và Moodle được ghi tại [API_KNOWLEDGE.md](API_KNOWLEDGE.md).
+
+> ⚠️ **Ghi chú về dữ liệu mẫu:** Tất cả request/response mẫu trong tài liệu này đã được **redact**. Các giá trị như `<MSSV>`, `<password>`, `<email>`, `<phone>`, `<JWT_TOKEN>` là placeholder. Mã sinh viên thật, email, số điện thoại, họ tên, ngày sinh, quê quán, token JWT và các ID nội bộ đã được thay bằng giá trị trung tính để tránh lộ thông tin cá nhân. Cấu trúc JSON và field name giữ nguyên.
 
 ## Máy chủ và định dạng
 
 | Phạm vi | Base URL | Bằng chứng |
 | --- | --- | --- |
-| API mobile chính | `https://portal-publicapp.ut.edu.vn/` | `BuildConfig`, `AppSetting.getBaseUrl`, `NetworkModule.provideRetrofit` |
+| API mobile chính | `https://portal-publicapp.ut.edu.vn/` | `BuildConfig.BASE_URL`, `AppSetting.getBaseUrl`, `NetworkModule.provideRetrofit` |
 | ERP chấm công | `https://erp.ut.edu.vn/uth_api/public/` | `NetworkModule.provideFaceRecognitionRetrofit`, Hilt gắn `WorkspaceService` vào client này |
 | Portal web | `https://portal.ut.edu.vn/` | Host của frontend web. Xem [API_KNOWLEDGE.md](API_KNOWLEDGE.md) |
 
 App dùng Retrofit/OkHttp và Gson. `BaseResponse<T>` khai báo `success: boolean?`, `status: int?`, `message: string?`, `body: T?`, `data: T?`, `token: string?` và `timestamp: string?`. Các repository lịch đọc `body`. `data` là trường riêng. HTTP status và `status` trong JSON cần được đọc riêng.
 
+### ⚠️ Ràng buộc bắt buộc khi gọi API từ ngoài app ✅
+
+**Header `User-Agent: okhttp/4.12.0` là BẮT BUỘC.** Không có header này, Cloudflare WAF trả `HTTP 403` với body HTML challenge (`cf-mitigated: challenge`), không phải JSON. Đây là gotcha lớn nhất khi dùng `curl`/`requests` mặc định — default `curl/x.y` bị chặn.
+
+```bash
+# SAI — bị Cloudflare chặn 403 HTML
+curl "https://portal-publicapp.ut.edu.vn/api/v1/lichhoc/tuan?date=2026-12-07" \
+  -H "Authorization: Bearer $MT"
+
+# ĐÚNG — pass 200 JSON
+curl "https://portal-publicapp.ut.edu.vn/api/v1/lichhoc/tuan?date=2026-12-07" \
+  -H "Authorization: Bearer $MT" \
+  -H "User-Agent: okhttp/4.12.0" \
+  -H "Accept: application/json"
+```
+
 ## Danh mục endpoint
 
-12 interface Retrofit có 39 khai báo tương ứng 38 cặp method/path. `registerDevice` có hai khai báo cùng method/path cho hai trạng thái đăng nhập. Path tính từ base mobile, trừ dòng đánh dấu ERP. `q` là query, `p` là biến đường dẫn, `unknown` là `Object` phía client. `NoAuth` mô tả cách app gửi request. Quyền truy cập phía server chưa được kiểm tra.
+12 interface Retrofit có 39 khai báo tương ứng 38 cặp method/path. `registerDevice` có hai khai báo cùng method/path cho hai trạng thái đăng nhập. Path tính từ base mobile, trừ dòng đánh dấu ERP. `q` là query, `p` là biến đường dẫn, `unknown` là `Object` phía client. `NoAuth` mô tả cách app gửi request. Quyền truy cập phía server chưa được kiểm tra đầy đủ cho mọi endpoint.
 
 Ngoài Retrofit, app lấy ảnh đại diện nhị phân qua `GET api/v1/user/imageBinary`. Một số menu mở cổng hỗ trợ hoặc URL động qua WebView, Custom Tabs hoặc trình đọc tệp. Firebase phục vụ push và cấu hình ứng dụng.
 
@@ -29,6 +47,10 @@ Ngoài Retrofit, app lấy ảnh đại diện nhị phân qua `GET api/v1/user/
 | GET | `api/v1/user/getDashboardConfig` | — | — | `DashboardConfig` | `ApiService` |
 | GET | `api/v1/user/getCard` | — | — | `CardInfo` | `CardService` |
 | PUT | `api/v1/user/updateAvatar` | — | multipart `avatar` là file, MIME phía app `image/*` | `unknown` | `ApiService` |
+
+✅ **Đã verify:** `/api/v1/lichhoc/tuan?date=2026-12-07` trả `200`, body có `TeachingSchedule[]`. `/api/v1/lichhoc/ngay?date=2026-12-08` trả `200`, **có `tuGio`/`denGio`** (khác `/tuan`). `/api/v1/user/getSummaryProfile` trả `200` đầy đủ profile.
+
+⚠️ **Phân biệt `tuan` vs `ngay`:** `/lichhoc/tuan` **không** có `tuGio`/`denGio` — chỉ có `tuTiet`/`denTiet`. `/lichhoc/ngay` có `tuGio`/`denGio` (`HH:mm`). Bot nhắc lịch nên dùng `/ngay`.
 
 ### Thông báo, tin tức và cấu hình khách
 
@@ -47,11 +69,68 @@ Ngoài Retrofit, app lấy ảnh đại diện nhị phân qua `GET api/v1/user/
 
 | Method | Path | Tham số | Body | Kiểu `T` | Interface |
 | --- | --- | --- | --- | --- | --- |
-| POST | `api/v1/user/login` | Theo luồng của app | Theo luồng của app | `string` · app đọc `body` và `token` | `LoginService` |
-| POST | `api/v1/user/validateOtpLogin` | — | Theo luồng của app | `BrowserToken` · app đọc `body.browserToken` và `token` | `LoginService` · NoAuth |
-| POST | `api/v1/user/resendOTPNoAuth` | — | Theo luồng của app | `unknown` | `LoginService` · NoAuth |
-| POST | `api/v1/user/registerDevice` | — | Theo luồng của app | `unknown` | `LoginService` · NoAuth ở biến thể khách |
+| POST | `api/v1/user/login` | q `g-recaptcha-response` (hardcoded) | JSON `LoginRequest` | `string` · app đọc `body` (user type) và `token` (JWT) | `LoginService` |
+| POST | `api/v1/user/validateOtpLogin` | — | JSON `OtpLoginRequest` | `BrowserToken` · app đọc `body.browserToken` và `token` | `LoginService` · NoAuth |
+| POST | `api/v1/user/resendOTPNoAuth` | — | JSON `ResendOtpRequest` | `unknown` | `LoginService` · NoAuth |
+| POST | `api/v1/user/registerDevice` | — | JSON `DeviceRegistrationRequest` | `unknown` | `LoginService` · NoAuth ở biến thể khách |
 | GET | `api/v1/user/logout` | — | — | `unknown` | `ApiService` |
+
+#### ✅ Chi tiết `POST /api/v1/user/login` (đã verify)
+
+**Query params:**
+- `g-recaptcha-response=<string>` — giá trị **hardcoded** `eweqweqweqweq` từ `Constants.CAPTCHA`. Server **không validate reCAPTCHA thật**.
+
+**Request body (JSON `LoginRequest`):**
+```json
+{
+    "username":"<MSSV>",
+    "password":"<password>",
+    "deviceId":"redmi-turbo4-pro-onyx",
+    "deviceModel":"2412DPC0AG",
+    "deviceName":"onyx",
+    "deviceVersion":"15",
+    "platform":"Android",
+    "versionApp":"2.0.26",
+    "lang":"vi",
+    "lat":0.0,"long":0.0,
+    "fcmToken":""
+}
+```
+
+⚠️ **`platform` phải là `"Android"`** (chữ A hoa) trong `LoginRequest`. Khác với `DeviceRegistrationRequest` dùng `"ANDROID"`.
+
+**Response (200, thành công):**
+```json
+{
+  "success": true,
+  "status": 200,
+  "message": "Đăng nhập thành công",
+  "body": "sv",
+  "token": "<JWT_TOKEN>",
+  "timestamp": "2026-12-08T01:25:13.315+00:00"
+}
+```
+
+✅ **QUAN TRỌNG:** Server trả **JWT trực tiếp ở `token` field top-level**, **không** trigger OTP cho tài khoản SV. `body` = user type (`sv` hoặc `gv`). Flow OTP (`validateOtpLogin`) chỉ kích hoạt nếu server trả `success: true` mà **không có `token`** — chưa gặp case này trong test.
+
+#### ✅ Cấu trúc JWT (decoded — đã redact)
+
+```json
+{
+  "data": {
+    "id": 0, "idGV": null, "role": "sv", "isFemale": false,
+    "idKhoa": 0, "hoDem": "<ho_dem>", "ten": "<ten>",
+    "email": "<email>", "soDienThoai": "<phone>",
+    "idKhoaHoc": 0, "idHeDaoTao": 0, "idLoaiDaoTao": 0,
+    "idNganh": 0, "idChuyenNganh": 0, "idLopHoc": 0
+  },
+  "sub": "<MSSV>",
+  "iat": 1796693113,
+  "exp": 1799285113
+}
+```
+
+✅ **TTL = 30 ngày** (`exp - iat = 2,592,000s`). Không có cơ chế refresh token. Khi hết hạn → phải login lại.
 
 ### Dịch vụ, văn bản, điểm danh và ERP
 
@@ -64,12 +143,12 @@ Ngoài Retrofit, app lấy ảnh đại diện nhị phân qua `GET api/v1/user/
 | GET | `api/v1/dichVu/dichVu/{idLoai}` | p `idLoai: long` | — | `SelectionItem[]` | `AppointmentService` |
 | GET | `api/v1/dichVu/caPhucVu/{idDichVu}` | p `idDichVu: long`, q `ngay: string (yyyy-MM-dd)` | — | `SelectionItem[]` | `AppointmentService` |
 | POST | `api/v1/dichVu/dangKy` | — | JSON `AppointmentRequest` | `AppointmentResponse` | `AppointmentService` |
-| POST | `api/v1/xuLyVanBan/assign/{id}` | p `id: long` | multipart `assigneeIds` (mảng ID JSON dưới dạng text, có thể bỏ qua), `instructions` (text), `file` (tùy chọn) | `unknown` | `MailboxService` |
+| POST | `api/v1/xuLyVanBan/assign/{id}` | p `id: long` | multipart `assigneeIds` (JSON string), `instructions` (text), `file` (tùy chọn) | `unknown` | `MailboxService` |
 | GET | `api/v1/xuLyVanBan/getAll` | q `page: int`, `pageSize: int`, `status?: string`, `search?: string` | — | `DocumentResponse` | `MailboxService` |
 | GET | `api/v1/xuLyVanBan/getDetail/{id}` | p `id: long` | — | `DetailDocument` | `MailboxService` |
 | GET | `api/v1/xuLyVanBan/getStatus` | — | — | `FilterStatus[]` | `MailboxService` |
 | GET | `api/v1/xuLyVanBan/getNhanSu` | q `search: string` (mặc định `""`) | — | `Personnel[]` | `MailboxService` |
-| POST | `api/v1/xuLyVanBan/processReport/{id}` | p `id: long` | multipart `isCompleted` (`true`/ `false` dưới dạng text), `content` (text), `file` (tùy chọn) | `unknown` | `MailboxService` |
+| POST | `api/v1/xuLyVanBan/processReport/{id}` | p `id: long` | multipart `isCompleted` (`true`/`false`), `content` (text), `file` (tùy chọn) | `unknown` | `MailboxService` |
 | PUT | `api/v1/xuLyVanBan/resolution/{id}` | p `id: long` | JSON `ResolutionRequest` | `unknown` | `MailboxService` |
 | POST | `api/v1/event/attendance` | — | Theo luồng của app | `CheckInResponse` | `CheckInService` |
 | POST | `attendance/face_check_in_out` | — | Theo luồng của app | `CheckInOutResponse` | `WorkspaceService` · ERP |
@@ -78,26 +157,54 @@ Ngoài Retrofit, app lấy ảnh đại diện nhị phân qua `GET api/v1/user/
 
 ## Xác thực và vòng đời phiên
 
-- App có luồng đăng nhập theo vai trò sinh viên hoặc giảng viên và có thể chuyển sang màn hình OTP. Khi xác thực thành công, app lưu access token cho các request Bearer. Luồng OTP có thể lưu thêm browser token. App đăng ký thiết bị qua Firebase Messaging cho mục đích nhận push.
-- Nếu nhận HTTP `401`, interceptor xóa access token, đưa app về màn hình khách và trả phản hồi cho caller. Trong bản APK đã phân tích chưa thấy route refresh, refresh token hoặc cơ chế tự gia hạn. HTTP `403` nằm ngoài nhánh xóa phiên của interceptor này.
-- Khi người dùng đăng xuất, UI xóa access token trước khi gọi route logout rồi quay về màn hình khách. Chưa có dữ liệu về việc server thu hồi phiên.
-- Mobile và web dùng host khác nhau. Việc cả hai dùng Bearer chưa xác nhận token dùng chung hay bot được cấp quyền sử dụng phiên mobile.
+✅ **Đã xác nhận bằng kiểm thử thực tế:**
 
-Nguồn trong APK gồm `LoginActivity`, `LoginViewModel`, `LoginService`, `AppSetting`, `AuthInterceptor` và `UnauthorizedInterceptor`.
+- **Login SV trả JWT trực tiếp**, **không** yêu cầu OTP. App có code path OTP (`LoginActivity` → `validateOtpLogin`) nhưng server không enforce cho tài khoản SV.
+- App lưu access token (`Bearer`) cho các request. **`X-Browser-Token` không bắt buộc** cho hầu hết endpoint — `getSummaryProfile` gọi chỉ với Bearer vẫn trả 200. Field `browserToken` chỉ xuất hiện trong response `validateOtpLogin` nếu flow OTP được kích hoạt.
+- App đăng ký thiết bị qua Firebase Messaging cho mục đích nhận push (`registerDevice` với FCM token). **Không bắt buộc** cho login/lịch.
+- HTTP `401` → `UnauthorizedInterceptor` xóa access token, đưa app về màn hình khách. HTTP `403` (Cloudflare challenge) nằm ngoài nhánh xử lý này.
+- **Không có refresh token hoặc cơ chế tự gia hạn.** Token TTL 30 ngày, hết hạn phải login lại.
+- Đăng xuất: UI xóa access token trước, sau đó gọi `GET /api/v1/user/logout` (không đảm bảo server thu hồi phiên — chưa xác nhận).
+- **Token mobile KHÔNG dùng được cho API Portal web.** Test: `GET https://portal.ut.edu.vn/api/v1/lichTuan` với `Authorization: Bearer <mobile_token>` → **HTTP 401**. Không token cũng **401 y hệt** (cùng content-length 106) → token không có tác dụng với Portal.
+
+### ✅ Bảng tóm tắt verify
+
+| Test | Kết quả | Ý nghĩa |
+| --- | --- | --- |
+| `POST /api/v1/user/login` (curl thuần) | `200` + JWT | Login work, không cần OTP |
+| `GET /api/v1/user/getSummaryProfile` (Bearer) | `200` + profile | Token sống, Bearer đủ |
+| `GET /api/v1/lichhoc/tuan?date=...` | `200` + `TeachingSchedule[]` | Endpoint lịch work |
+| `GET /api/v1/lichhoc/ngay?date=...` | `200` + có `tuGio`/`denGio` | Chi tiết giờ |
+| `GET /api/v1/...` thiếu `User-Agent: okhttp/4.12.0` | `403` HTML (Cloudflare) | Bắt buộc có UA |
+| `GET portal.ut.edu.vn/api/v1/lichTuan` + mobile token | `401` JSON | Token mobile ≠ Portal |
+| `GET portal.ut.edu.vn/api/lichTuan` (không `/v1`) | `200` **text/html** | SPA fallback, không phải API |
 
 ## Đối chiếu với UTH_Calendar
 
-| Chức năng | Android UTH | Bot và Portal web |
+| Chức năng | Android UTH (API mobile) | Bot và Portal web |
 | --- | --- | --- |
-| Lịch tuần | `/lichhoc/tuan?date=…`, UI gửi thứ Hai của tuần | Bot gọi `/lichhoc/lichTuan?date=…` trên host web |
-| Lịch ngày | `/lichhoc/ngay?date=…`, gồm hôm nay hoặc ngày được chọn | Frontend web gọi `/lichhoc/ngay` cho hôm nay và `/lichhoc/lichNgay?date=…` cho ngày được chọn |
-| Lịch tháng | `/lichhoc/thang?date=…`, UI gửi ngày đầu tháng | Web có route cùng tên trên host web |
-| Hồ sơ | `/user/getSummaryProfile`, dashboard và thẻ có route riêng | Tài liệu web mô tả `/user/profile` |
-| Thông báo | `/notifications/*`, có phân trang và trạng thái đã đọc | Tài liệu web mô tả `/notification/*` |
+| Lịch tuần | `GET /api/v1/lichhoc/tuan?date=<thứ 2>` → `TeachingSchedule[]` (không có `tuGio`/`denGio`) | Portal: `GET /api/v1/lichTuan?date=...` (cần token Portal riêng) |
+| Lịch ngày | `GET /api/v1/lichhoc/ngay?date=yyyy-MM-dd` → có `tuGio`/`denGio` | Portal: `/lichhoc/ngay` (hôm nay) và `/lichhoc/lichNgay` (ngày chọn) |
+| Lịch tháng | `GET /api/v1/lichhoc/thang?date=<đầu tháng>` → `MonthlyData[]` (chỉ ngày + tổng + tên/màu môn, thiếu giờ) | Portal: route cùng tên |
+| Hồ sơ | `GET /api/v1/user/getSummaryProfile` → `User` | Portal: `/user/profile` |
+| Thông báo | `GET /api/v1/notifications/getAll?page=1&pageSize=20` | Portal: `/notification/*` |
+| Dashboard | `GET /api/v1/user/getDashboardConfig` → GPA, điểm rèn luyện, tiến độ | ? |
+| Thẻ SV | `GET /api/v1/user/getCard` → barcode + rows | ? |
+| **Lịch thi** | ❌ Không có endpoint | Portal: ? (cần xác nhận) |
+| **Bảng điểm chi tiết** | ❌ Không có (chỉ GPA tổng qua dashboard) | Portal: ? (cần xác nhận) |
+| **Học phí** | ❌ Không có | Portal: ? (cần xác nhận) |
+| **Đăng ký tạm ngưng môn** | ⚠️ Chỉ đọc được `isTamNgung` từ lịch, không đăng ký được | Portal: ? |
 
-- App gửi ngày truy vấn theo `yyyy-MM-dd` và đọc `TeachingSchedule.ngayBatDauHoc` theo `dd/MM/yyyy`. Giờ hiển thị có thể có hoặc thiếu giây. `MonthlyData` chỉ có ngày, tổng và tên/màu môn. Chi tiết giờ học, phòng và báo nghỉ nằm ở DTO lịch ngày/tuần.
-- Dashboard có GPA, điểm rèn luyện và tiến độ tổng hợp. Chưa xác định route mobile riêng cho lịch thi hoặc bảng điểm chi tiết. Menu có thể mở trang web động, nhưng chưa có phản hồi để biết đích của các mục này.
-- Hộp thông báo đọc `body.items` và `body.meta`. UI dùng trang đầu là 1, kích thước mặc định 20, và dừng khi trang thiếu mục hoặc `meta.hasMore` là `false`.
+✅ **Sửa so với bản trước:** Portal endpoint đúng là **`/api/v1/lichTuan`** (có prefix `v1`), không phải `/lichTuan` hay `/lichhoc/lichTuan`. Path `/api/lichTuan` không có `v1` trả `200 text/html` = SPA fallback, **không phải API thật**.
+
+- App gửi ngày truy vấn theo `yyyy-MM-dd` và đọc `TeachingSchedule.ngayBatDauHoc` theo `dd/MM/yyyy`. Giờ (`tuGio`/`denGio`) format `HH:mm` (có thể có giây ở một số response). `MonthlyData` chỉ có ngày, tổng và tên/màu môn.
+- ✅ **`giangVien` có thể `null`** trong response thực tế (data trường chưa nhập đủ). Bot/UI không nên hiển thị `null` — skip field nếu null.
+- Dashboard có GPA, điểm rèn luyện và tiến độ tổng hợp. **Chưa có endpoint mobile cho lịch thi hoặc bảng điểm chi tiết.**
+- Hộp thông báo đọc `body.items` và `body.meta`. UI dùng trang đầu là 1, kích thước mặc định 20, dừng khi `meta.hasMore` là `false`.
+
+### Tích hợp trong UTH_Calendar
+
+Bot dùng API Android UTH cho đăng nhập, lịch ngày, lịch tuần và nhắc lịch. Celery gọi API bằng hồ sơ thiết bị theo cấu hình hợp tác với UTH. Redis giữ JWT đã mã hóa theo hạn của phiên, còn PostgreSQL lưu thông tin đăng nhập đã mã hóa bằng Fernet để đăng nhập lại khi cần. Cấu hình triển khai nằm trong [README](../readme.md#cấu-hình-api-android-uth).
 
 ## Schema phía client
 
@@ -199,6 +306,118 @@ Các tên trường bên dưới lấy từ DTO phía client. `int`, `long`, `fl
 | `UserFaces` | `faces_count: int`, `has_face: boolean` |
 | `WorkspaceInformation` | `geofence: Geofence`, `history: History[]`, `status: Status`, `timePolicy: TimePolicy`, `user_faces: UserFaces` |
 
+## Mẫu request/response thực tế (đã redact)
+
+### Login thành công
+
+```bash
+curl -i -X POST "https://portal-publicapp.ut.edu.vn/api/v1/user/login?g-recaptcha-response=eweqweqweqweq" \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json' \
+  -H 'User-Agent: okhttp/4.12.0' \
+  --data '{
+    "username":"<MSSV>",
+    "password":"<password>",
+    "deviceId":"<device-id>",
+    "deviceModel":"<device-model>",
+    "deviceName":"<device-name>",
+    "deviceVersion":"<os-version>",
+    "platform":"Android",
+    "versionApp":"2.0.26",
+    "lang":"vi",
+    "lat":0.0,"long":0.0,
+    "fcmToken":""
+  }'
+```
+
+Response (200):
+```json
+{
+  "success": true,
+  "status": 200,
+  "message": "Đăng nhập thành công",
+  "body": "sv",
+  "token": "<JWT_TOKEN>",
+  "timestamp": "2026-12-08T01:25:13.315+00:00"
+}
+```
+
+### Lấy lịch ngày
+
+```bash
+curl -sS "https://portal-publicapp.ut.edu.vn/api/v1/lichhoc/ngay?date=2026-12-08" \
+  -H "Authorization: Bearer <JWT_TOKEN>" \
+  -H "User-Agent: okhttp/4.12.0" \
+  -H "Accept: application/json"
+```
+
+Response (200, rút gọn):
+```json
+{
+  "success": true,
+  "status": 200,
+  "message": null,
+  "body": [
+    {
+      "id": 0,
+      "tenMonHoc": "<ten_mon_hoc>",
+      "isTamNgung": false,
+      "tenPhong": "<ten_phong>",
+      "tuTiet": 1,
+      "denTiet": 3,
+      "tuGio": "06:45",
+      "denGio": "09:15",
+      "ghiChu": null,
+      "maLopHocPhan": "<ma_lop_hoc_phan>"
+    }
+  ]
+}
+```
+
+### Lịch tuần (không có giờ)
+
+```bash
+curl -sS "https://portal-publicapp.ut.edu.vn/api/v1/lichhoc/tuan?date=2026-12-07" \
+  -H "Authorization: Bearer <JWT_TOKEN>" \
+  -H "User-Agent: okhttp/4.12.0" \
+  -H "Accept: application/json"
+```
+
+Response (200, rút gọn — lưu ý **không có** `tuGio`/`denGio`, **có thể `giangVien: null`**):
+```json
+{
+  "success": true,
+  "status": 200,
+  "message": null,
+  "body": [
+    {
+      "ngayBatDauHoc": "07/12/2026",
+      "tenPhong": "<ten_phong>",
+      "thu": 2,
+      "tuTiet": 7,
+      "denTiet": 9,
+      "maLopHocPhan": "<ma_lop_hoc_phan>",
+      "tenMonHoc": "<ten_mon_hoc>",
+      "giangVien": null,
+      "isTamNgung": false
+    }
+  ]
+}
+```
+
+### Lỗi Cloudflare khi thiếu User-Agent
+
+```bash
+curl -i "https://portal-publicapp.ut.edu.vn/api/v1/lichhoc/tuan?date=2026-12-07" \
+  -H "Authorization: Bearer <JWT_TOKEN>"
+# → HTTP/2 403
+# content-type: text/html; charset=UTF-8
+# cf-mitigated: challenge
+# body: <!DOCTYPE html>... Cloudflare challenge page
+```
+
 ## Nguồn đối chiếu
 
 Ba báo cáo đầu vào gồm `ANALYSIS.md`, `API_INVENTORY.md` và `AUTH_FLOW.md`. Các khai báo Retrofit được đối chiếu với `base.apk!classes4.dex`. SHA-256 của `base.apk` là `1d3658b107dc19cbfce507c8de6844f5d0422d8c8579a927053b09fa7517cc4e`. Các tên class/interface trong tài liệu dùng để tra bản giải biên dịch tương ứng.
+
+**Kiểm thử thực tế** được thực hiện ngày 08/12/2026 trên một tài khoản SV bằng `curl` từ Linux, với APK `com.uth.app` phiên bản `2.0.26` (build `56`). Các kết quả đánh dấu ✅ trong tài liệu này là output thật từ server, không phải suy luận từ code decompile. **Toàn bộ dữ liệu PII trong mẫu đã được redact** — thay bằng placeholder để tránh lộ thông tin cá nhân.
