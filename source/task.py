@@ -187,9 +187,6 @@ def checkDeadlineResults(status, results):
 @app.task(bind=True, name='tasks.portalTask', queue='high_priority')
 def portalTask(self, chatId, dateStr, statusMessageId=None):
     with workerStatus(self, chatId, statusMessageId) as status:
-        if not utils.PORTAL_ENABLED:
-            status.fail(utils.PORTAL_PAUSED_MESSAGE)
-            return
         msg = portalService.formatCalendarMessage(chatId, dateStr)
 
         if not msg:
@@ -244,9 +241,6 @@ def customDeadlineTask(self, chatId, startDateStr, numDays, statusMessageId=None
 @app.task(bind=True, name="tasks.portalWeekTask", queue='high_priority')
 def portalWeekTask(self, chatId, startDateStr, statusMessageId=None):
     with workerStatus(self, chatId, statusMessageId) as status:
-        if not utils.PORTAL_ENABLED:
-            status.fail(utils.PORTAL_PAUSED_MESSAGE)
-            return
         msg = portalService.format_week_calendar_message(chatId, startDateStr)
 
         if not msg:
@@ -332,9 +326,6 @@ def periodicCourseTask(self, chatId, statusMessageId=None):
     rate_limit='1/s'
 )
 def periodicPortalTask(self, chatId, dateStr, statusMessageId=None):
-    if not utils.PORTAL_ENABLED:
-        return
-
     with workerStatus(self, chatId, statusMessageId):
         log("WORKER", f"Đang quét lịch cho user: {chatId}")
         msg = portalService.formatCalendarMessage(chatId, dateStr, isAuto=True)
@@ -622,8 +613,6 @@ def admin_retention_maintenance_task(requested_by):
 def admin_portal_scan_task(requested_by):
     if not _ensure_admin_task(requested_by):
         return {"authorized": False}
-    if not utils.PORTAL_ENABLED:
-        return {"authorized": True, "skipped": True}
 
     import cronService
 

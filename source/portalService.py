@@ -3,51 +3,35 @@
 # portalService.py
 
 import base64
-from datetime import datetime, timedelta
+from collections import defaultdict
+from datetime import datetime, time as clock_time, timedelta
+from html import escape
 import json
 import math
 import time
 
 from redis.exceptions import RedisError
 
-import portalAuth
 import database as db
 import utils
 import redisManager
+import uthMobile
 
-SCHEDULE_URL = "https://portal.ut.edu.vn/api/v1/lichhoc/lichTuan"
-
-
-def verifyUthCredentials(user, password):
-    token, message = _login(user, password)
-    return bool(token), message
+SESSION_SERVICE = "portal-mobile"
 
 
-def _schedule_request(token, date):
-    return utils.safeRequest(
-        "GET",
-        f"{SCHEDULE_URL}?date={date}",
-        headers={
-            "authorization": f"Bearer {token}",
-            "Referer": "https://portal.ut.edu.vn/calendar",
-        },
-        allow_redirects=False,
-    )
-
-
-def _login(user, password, on_rate_limit=None):
+def _login(chat_id, user, password):
     if not user or not password:
         return None, "Bạn chưa đăng ký tài khoản Portal."
-    login_response = portalAuth.request_login(user, password)
-    token, message = portalAuth.read_login(login_response)
-    if message == portalAuth.LIMITED and on_rate_limit:
-        on_rate_limit(login_response.get("retry_after"))
+    token, message, retry_after = uthMobile.login(chat_id, user, password)
+    if message == uthMobile.LIMITED:
+        _record_rate_limit(chat_id, retry_after)
     if not token:
         utils.log("WARN", f"Xác thực Portal chưa thành công: {message}")
         return None, message
     if not _token_ttl(token):
         utils.log("WARN", "Portal trả token thiếu hạn dùng hợp lệ.")
-        return None, portalAuth.UNEXPECTED
+        return None, uthMobile.UNEXPECTED
 
     return token, message
 
@@ -71,15 +55,13 @@ def _token_ttl(token):
         exp = _parse_jwt_payload(token).get("exp")
         if type(exp) not in (int, float) or not math.isfinite(exp):
             return 0
-        return max(0, min(7200, int(exp - time.time())))
+        return max(0, int(exp - time.time()))
     except (TypeError, ValueError, OverflowError):
         return 0
 
 
 def _cached_token(chat_id):
-    entry = redisManager.getSession(chat_id, "portal")
-    if isinstance(entry, str):
-        return entry or None
+    entry = redisManager.getSession(chat_id, SESSION_SERVICE)
     if not isinstance(entry, dict) or not entry.get("encrypted_token"):
         return None
     try:
@@ -93,11 +75,17 @@ def _cached_token(chat_id):
 def _save_token(chat_id, token):
     ttl = _token_ttl(token)
     if ttl:
-        redisManager.saveSession(chat_id, "portal", {"encrypted_token": utils.encryptData(token)}, expire=ttl)
+        redisManager.saveSession(
+            chat_id, SESSION_SERVICE, {"encrypted_token": utils.encryptData(token)}, expire=ttl,
+        )
 
 
 def hasPortalToken(chatId):
     return bool(_cached_token(chatId))
+
+
+def _login_status_key(chat_id):
+    return f"{SESSION_SERVICE}:login-status:{chat_id}"
 
 
 def _session(chat_id, user, password, rejected=None):
@@ -111,17 +99,17 @@ def _session(chat_id, user, password, rejected=None):
             if token and token != rejected:
                 return token, None
             if rejected:
-                redisManager.deleteSession(chat_id, "portal")
-            blocked = redisManager.redisClient.get(f"portal:login-status:{chat_id}")
-            if blocked in (portalAuth.CHALLENGE, portalAuth.INVALID, portalAuth.LIMITED):
+                redisManager.deleteSession(chat_id, SESSION_SERVICE)
+            blocked = redisManager.redisClient.get(_login_status_key(chat_id))
+            if blocked in (uthMobile.CHALLENGE, uthMobile.INVALID, uthMobile.LIMITED, uthMobile.OTP_REQUIRED):
                 return None, blocked
-            token, message = _login(
-                user, password, lambda header: _record_rate_limit(chat_id, header)
-            )
+            token, message = _login(chat_id, user, password)
             if token:
                 _save_token(chat_id, token)
-            elif message in (portalAuth.CHALLENGE, portalAuth.INVALID):
-                redisManager.redisClient.set(f"portal:login-status:{chat_id}", message)
+            elif message == uthMobile.CHALLENGE:
+                redisManager.redisClient.set(_login_status_key(chat_id), message, ex=300)
+            elif message in (uthMobile.INVALID, uthMobile.OTP_REQUIRED):
+                redisManager.redisClient.set(_login_status_key(chat_id), message)
             return token, message
     except RedisError:
         return None, "Phiên Portal đang được cập nhật hoặc Redis chưa sẵn sàng. Vui lòng thử lại sau."
@@ -129,7 +117,7 @@ def _session(chat_id, user, password, rejected=None):
 
 def _record_rate_limit(chat_id, header):
     redisManager.redisClient.set(
-        f"portal:login-status:{chat_id}", portalAuth.LIMITED, ex=portalAuth.retry_delay(header)
+        _login_status_key(chat_id), uthMobile.LIMITED, ex=uthMobile.retry_delay(header)
     )
 
 
@@ -138,77 +126,85 @@ def _invalidate_token(chat_id, rejected):
         lock = redisManager.redisClient.lock(f"portal:login:{chat_id}", timeout=85, blocking_timeout=1)
         with lock:
             if _cached_token(chat_id) == rejected:
-                redisManager.deleteSession(chat_id, "portal")
+                redisManager.deleteSession(chat_id, SESSION_SERVICE)
     except RedisError:
         utils.log("WARN", "Không thể xóa phiên Portal bị từ chối.")
 
 
-def get_classes_by_week(chat_id, user, password, targetDate):
+def _get_classes(chat_id, user, password, target_date, *, daily):
     try:
-        date = datetime.strptime(targetDate, "%d/%m/%Y").date().isoformat()
+        date = datetime.strptime(target_date, "%d/%m/%Y").date()
+        if not daily:
+            date -= timedelta(days=date.weekday())
+        if redisManager.redisClient.get(_login_status_key(chat_id)) == uthMobile.LIMITED:
+            return False, uthMobile.LIMITED
         token, message = _session(chat_id, user, password)
         if not token:
             return False, message
 
-        response = _schedule_request(token, date)
-        if response is not None and response.status_code == 401:
+        response = uthMobile.schedule(token, date.isoformat(), daily=daily)
+        if response is not None and response.status_code == 401 and not uthMobile.is_challenge(response):
             token, message = _session(chat_id, user, password, rejected=token)
             if not token:
                 return False, message
-            response = _schedule_request(token, date)
+            response = uthMobile.schedule(token, date.isoformat(), daily=daily)
             if response is None:
                 return False, "Không thể kết nối đến máy chủ trường sau khi làm mới phiên."
 
         if response is None:
             return False, "Không thể kết nối đến máy chủ trường (Hết thời gian chờ). Vui lòng thử lại sau."
+        if response.status_code == 403 or uthMobile.is_challenge(response):
+            return False, uthMobile.CHALLENGE
         if response.status_code == 401:
             _invalidate_token(chat_id, token)
-            return False, portalAuth.UNEXPECTED
+            return False, uthMobile.UNEXPECTED
         if response.status_code == 429:
-            return False, portalAuth.LIMITED
+            _record_rate_limit(chat_id, response.headers.get("Retry-After"))
+            return False, uthMobile.LIMITED
         if response.status_code == 500:
             return False, "Máy chủ cổng trường đang gặp sự cố kết nối nội bộ (Mã lỗi 500). Vui lòng thử lại sau ít phút."
         if response.status_code in (502, 503, 504):
             return False, f"Cổng đào tạo trường đang bảo trì hoặc quá tải (Mã HTTP: {response.status_code})."
         if response.status_code == 200:
             data = response.json()
-            if isinstance(data, dict) and data.get("success") is not False:
-                classes = data.get("body", [])
-                if isinstance(classes, list):
+            if isinstance(data, dict):
+                status = data.get("status")
+                if status == 429:
+                    _record_rate_limit(chat_id, response.headers.get("Retry-After"))
+                    return False, uthMobile.LIMITED
+                if data.get("success") is not True or status not in (None, 200):
+                    return False, "Portal chưa trả được lịch học."
+                classes = data.get("body")
+                if isinstance(classes, list) and all(isinstance(item, dict) for item in classes):
                     return classes, None
         return False, f"Portal chưa trả được lịch học (HTTP {response.status_code})."
     except (ValueError, TypeError):
         return False, "Dữ liệu lịch học Portal không hợp lệ."
+    except RedisError:
+        return False, "Phiên Portal đang được cập nhật hoặc Redis chưa sẵn sàng. Vui lòng thử lại sau."
+
+
+def get_classes_by_week(chat_id, user, password, targetDate):
+    return _get_classes(chat_id, user, password, targetDate, daily=False)
 
 
 def getClassesByDate(chatId, user, password, targetDate):
-    try:
-        week_data, error = get_classes_by_week(chatId, user, password, targetDate)
+    return _get_classes(chatId, user, password, targetDate, daily=True)
 
-        if week_data is False:
-            return False, error
 
-        classes = [c for c in week_data if c.get("ngayBatDauHoc") == targetDate]
-
-        return classes, None
-
-    except Exception as e:
-        utils.log("ERROR", f"Lỗi getClassesByDate: {e}")
-        return False, "Lỗi hệ thống không xác định. Vui lòng thử lại sau ít phút."
-    
 def verifyAndSaveUser(chatId, mssv, password):
     try:
         lock = redisManager.redisClient.lock(f"portal:login:{chatId}", timeout=85, blocking_timeout=1)
         with lock:
-            if redisManager.redisClient.get(f"portal:login-status:{chatId}") == portalAuth.LIMITED:
-                return False, portalAuth.LIMITED
-            token, message = _login(mssv, password, lambda header: _record_rate_limit(chatId, header))
+            if redisManager.redisClient.get(_login_status_key(chatId)) == uthMobile.LIMITED:
+                return False, uthMobile.LIMITED
+            token, message = _login(chatId, mssv, password)
             if not token:
                 return False, message
+            redisManager.deleteSession(chatId, SESSION_SERVICE)
             if not db.upsertUserCredentials(chatId, utils.encryptData(mssv), utils.encryptData(password)):
                 return False, "Lỗi cơ sở dữ liệu: Không thể lưu tài khoản."
-            redisManager.deleteSession(chatId, "portal")
-            redisManager.redisClient.delete(f"portal:login-status:{chatId}")
+            redisManager.redisClient.delete(_login_status_key(chatId))
             _save_token(chatId, token)
             return True, "🎉 <b>Đăng ký thành công!</b> Mình sẽ tự động nhắc lịch cho bạn."
     except RedisError:
@@ -218,6 +214,62 @@ def verifyAndSaveUser(chatId, mssv, password):
 def getValidPortalToken(chatId, rawUser=None, rawPass=None):
     token, _ = _session(chatId, rawUser, rawPass)
     return token
+
+
+def _class_time(item, field):
+    value = item.get(field)
+    if isinstance(value, str):
+        try:
+            return clock_time.fromisoformat(value).strftime("%H:%M")
+        except ValueError:
+            pass
+    return None
+
+
+def _periods(item):
+    start = item.get("tuTiet")
+    end = item.get("denTiet")
+    if type(start) is int and type(end) is int and 0 < start <= end:
+        return f"Tiết {start}" if start == end else f"Tiết {start}–{end}"
+    return "Chưa có giờ học"
+
+
+def _course_link(item):
+    url = item.get("link")
+    if not isinstance(url, str) or not url.startswith(("https://", "http://")):
+        url = "https://courses.ut.edu.vn/"
+    name = escape(str(item.get("tenMonHoc") or "Môn học"))
+    return f'<a href="{escape(url, quote=True)}">{name}</a>'
+
+
+def _class_key(item):
+    code, start, end = item.get("maLopHocPhan"), item.get("tuTiet"), item.get("denTiet")
+    if isinstance(code, str) and code and type(start) is int and type(end) is int:
+        return code, start, end
+    return None
+
+
+def _complete_weekly_times(chat_id, user, password, week_data):
+    for date_str, classes in week_data.items():
+        missing = [item for item in classes if not _class_time(item, "tuGio") and _class_key(item)]
+        if not missing:
+            continue
+
+        daily_classes, _ = getClassesByDate(chat_id, user, password, date_str)
+        if daily_classes is False:
+            # Keep the weekly result usable if the daily endpoint is unavailable.
+            break
+
+        times = defaultdict(set)
+        for item in daily_classes:
+            key = _class_key(item)
+            start = _class_time(item, "tuGio")
+            if key and start:
+                times[key].add(start)
+        for item in missing:
+            matches = times[_class_key(item)]
+            if len(matches) == 1:
+                item["tuGio"] = next(iter(matches))
 
 
 def formatCalendarMessage(chatId, dateStr, isAuto=False):
@@ -236,23 +288,25 @@ def formatCalendarMessage(chatId, dateStr, isAuto=False):
         header = f"🔔 <b>NHẮC LỊCH TỰ ĐỘNG ({dateStr})</b>\n" if isAuto else f"📅 <b>LỊCH HỌC {dateStr}</b>\n"
         msg = header + "━━━━━━━━━━━━━━━━━━\n"
         for c in classes:
-            courseLink = c.get('link', 'https://courses.ut.edu.vn/')
             statusLabel = "🛑 Tạm ngưng" if c.get("isTamNgung") else "🟢 Bình thường"
-
+            start = _class_time(c, "tuGio")
+            end = _class_time(c, "denGio")
+            time_label = f"{start} - {end}" if start and end else _periods(c)
             weatherLabel = ""
             target_cs = detectCampus(c)
             
-            if target_cs:
-                weatherData = utils.getWeatherByHour(target_cs, c['tuGio'], dateStr)
+            if target_cs != "N/A" and start:
+                weatherData = utils.getWeatherByHour(target_cs, start, dateStr)
                 if weatherData:
                     weatherLabel = (
-                        f"\n🌡️ {target_cs} (<code>{c['tuGio']}</code>): "
+                        f"\n🌡️ {target_cs} (<code>{start}</code>): "
                         f"{weatherData['icon']} {weatherData['temp']}°C ({weatherData['desc']})"
                     )
 
-            msg += f"\n📘 <a href='{courseLink}'>{c['tenMonHoc']}</a>"
-            msg += f"\n⏰ {c['tuGio']} - {c['denGio']}"
-            msg += f"\n📍 {c['tenPhong']}"
+            msg += f"\n📘 {_course_link(c)}"
+            msg += f"\n⏰ {time_label}"
+            if c.get("tenPhong"):
+                msg += f"\n📍 {escape(str(c['tenPhong']))}"
             msg += weatherLabel
             msg += f"\n📌 {statusLabel}\n"
         msg += f"\n🔗 <a href='https://portal.ut.edu.vn/'>Portal UTH</a>"
@@ -286,6 +340,8 @@ def format_week_calendar_message(chat_id, startDateStr):
         if date_key in week_data:
             week_data[date_key].append(item)
 
+    _complete_weekly_times(chat_id, raw_user, raw_pass, week_data)
+
     msg = f"📅 <b>LỊCH HỌC CẢ TUẦN</b>\n"
     msg += f"<i>(Từ {monday.strftime('%d/%m')} đến {(monday + timedelta(days=6)).strftime('%d/%m')})</i>\n"
     msg += "━━━━━━━━━━━━━━━━━━\n"
@@ -300,13 +356,8 @@ def format_week_calendar_message(chat_id, startDateStr):
         else:
             for c in classes:
                 status = " (🛑 <b>Tạm ngưng</b>)" if c.get("isTamNgung") else ""
-                courseLink = c.get('link') or 'https://courses.ut.edu.vn/'
-                
-                # --- Logic xác định cơ sở dựa trên code cũ của mày ---
-                target_cs = detectCampus(c)
-                
-                # Nhúng link vào tên môn và thêm cơ sở ở sau
-                msg += f"   ╰ 📘 <code>{c['tuGio']}</code>: <a href='{courseLink}'>{c['tenMonHoc']}</a> ({target_cs}){status}\n"
+                time_label = _class_time(c, "tuGio") or _periods(c)
+                msg += f"   ╰ 📘 <code>{time_label}</code>: {_course_link(c)} ({detectCampus(c)}){status}\n"
 
     msg += "\n━━━━━━━━━━━━━━━━━━\n"
     msg += "💡 <i>Dùng 'Lịch hôm nay' để xem chi tiết phòng học và thời tiết bạn nhé!</i>"

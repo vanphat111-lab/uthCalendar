@@ -99,12 +99,8 @@ def register_admin_handlers(bot) -> None:
             task.admin_update_weather_task.delay(call.from_user.id)
             _edit_panel(bot, call, "🌦️ Đã đưa tác vụ cập nhật thời tiết vào hàng đợi.", _back_tasks_markup())
         elif callback == "admin:tasks:portal":
-            if utils.PORTAL_ENABLED:
-                task.admin_portal_scan_task.delay(call.from_user.id)
-                text = "📅 Đã đưa tác vụ quét Portal toàn hệ thống vào hàng đợi."
-            else:
-                text = utils.PORTAL_PAUSED_MESSAGE
-            _edit_panel(bot, call, text, _back_tasks_markup())
+            task.admin_portal_scan_task.delay(call.from_user.id)
+            _edit_panel(bot, call, "📅 Đã đưa tác vụ quét Portal toàn hệ thống vào hàng đợi.", _back_tasks_markup())
         elif callback == "admin:tasks:deadline":
             task.admin_deadline_scan_task.delay(call.from_user.id)
             _edit_panel(bot, call, "📚 Đã đưa tác vụ quét deadline toàn hệ thống vào hàng đợi.", _back_tasks_markup())
@@ -290,10 +286,9 @@ def _tasks_text() -> str:
 
 def _tasks_markup():
     markup = types.InlineKeyboardMarkup(row_width=1)
-    markup.add(types.InlineKeyboardButton("🌦️ Cập nhật thời tiết ngay", callback_data="admin:tasks:weather"))
-    if utils.PORTAL_ENABLED:
-        markup.add(types.InlineKeyboardButton("📅 Quét Portal toàn hệ thống", callback_data="admin:tasks:portal"))
     markup.add(
+        types.InlineKeyboardButton("🌦️ Cập nhật thời tiết ngay", callback_data="admin:tasks:weather"),
+        types.InlineKeyboardButton("📅 Quét Portal toàn hệ thống", callback_data="admin:tasks:portal"),
         types.InlineKeyboardButton("📚 Quét deadline toàn hệ thống", callback_data="admin:tasks:deadline"),
         types.InlineKeyboardButton("🧹 Chạy retention maintenance", callback_data="admin:tasks:retention"),
         types.InlineKeyboardButton("⬅️ Quay lại", callback_data="admin:home"),
