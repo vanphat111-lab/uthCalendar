@@ -1,8 +1,5 @@
-venv/
-.venv/
-__pycache__/
-*.pyc
-.env
-.git/
-Dockerfile
-docker-compose.yml
+*
+!requirements.txt
+!source/
+!source/*.py
+source/test*.py

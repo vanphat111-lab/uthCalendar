@@ -99,38 +99,12 @@ services:
       WARP_PROXY_URL: "socks5://uth_warp:1080"
       WARP_PROXIES: "socks5://uth_warp:1080,socks5://uth_warp_2:1080"
 
-  portal_auth:
-    image: vanphat111/uth-calendar:portal-auth-latest
-    build:
-      context: .
-      dockerfile: Dockerfile.portal-auth
-    restart: unless-stopped
-    init: true
-    shm_size: 512m
-    mem_limit: 1g
-    cpus: 2
-    security_opt:
-      - seccomp=./docker/seccomp-playwright.json
-    healthcheck:
-      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 2).close()"]
-      interval: 15s
-      timeout: 3s
-      retries: 3
-    depends_on:
-      - uth_warp
-      - uth_warp_2
-    networks:
-      - uth-network
-    environment:
-      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
-      - PORTAL_BROWSER_PROXIES=${PORTAL_BROWSER_PROXIES:-socks5://uth_warp:1080,socks5://uth_warp_2:1080}
-
   # Worker VIP - Chỉ xử lý hàng ưu tiên
   worker_vip:
     image: vanphat111/uth-calendar:latest
     hostname: VIP_Worker
     restart: unless-stopped
-    command: python -m celery -A task worker -Q high_priority --concurrency=2 --loglevel=info
+    command: python -m celery -A task worker -Q high_priority --concurrency=${CELERY_VIP_CONCURRENCY:-1} --loglevel=info
     networks:
       - uth-network
     depends_on:
@@ -162,7 +136,7 @@ services:
     image: vanphat111/uth-calendar:latest
     hostname: Low_Worker
     restart: unless-stopped
-    command: python -m celery -A task worker -Q high_priority,low_priority,portal --concurrency=3 --loglevel=info
+    command: python -m celery -A task worker -Q high_priority,low_priority,portal --concurrency=${CELERY_LOW_CONCURRENCY:-1} --loglevel=info
     networks:
       - uth-network
     depends_on:

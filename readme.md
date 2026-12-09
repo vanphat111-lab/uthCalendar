@@ -72,9 +72,8 @@ Tạo file `.env` cạnh [docker-compose.yml](docker-compose.yml).
 | `PAYOS_CLIENT_ID` | Client ID được cấp từ ứng dụng PayOS cá nhân | Khởi tạo cổng nhận Donate tự động |
 | `PAYOS_API_KEY` | API Key kết nối cổng thanh toán của PayOS | Khởi tạo cổng nhận Donate tự động |
 | `PAYOS_CHECKSUM_KEY` | Checksum Key dùng để xác thực gói tin bảo mật PayOS | Khởi tạo cổng nhận Donate tự động |
-| `PORTAL_BROWSER_PROXIES` | Danh sách proxy SOCKS5, phân tách bằng dấu phẩy. Mặc định dùng `socks5://uth_warp:1080,socks5://uth_warp_2:1080` | Kết nối từ Chromium tới Portal |
-
-Compose cấu hình Redis broker tại `redis://uth_redis:6379/0` và địa chỉ đăng nhập nội bộ tại `http://portal_auth:8080/login`.
+| `CELERY_VIP_CONCURRENCY` | Số tiến trình của worker VIP, mặc định `1` | Tác vụ ưu tiên cao |
+| `CELERY_LOW_CONCURRENCY` | Số tiến trình của worker Low, mặc định `1` | Tác vụ nền và đăng ký |
 
 Compose cấu hình Redis broker tại `redis://uth_redis:6379/0`.
 
@@ -83,6 +82,7 @@ Compose cấu hình Redis broker tại `redis://uth_redis:6379/0`.
 ## 📦 Hướng dẫn triển khai (Docker)
 
 Máy chủ cần Docker Compose và thiết bị `/dev/net/tun` cho Cloudflare WARP.
+Trên máy chủ 1 CPU, dùng cấu hình mặc định một tiến trình mỗi worker.
 
 1. **Tải mã nguồn.**
     ```bash

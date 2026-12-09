@@ -21,6 +21,11 @@ def response(status, body=None, headers=None):
     return Mock(status_code=status, headers=headers, json=Mock(return_value=body))
 
 
+def token_with_expiration(seconds):
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": int(time.time()) + seconds}).encode()).decode()
+    return f"header.{payload}.signature"
+
+
 class UthMobileTest(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict("os.environ", clear=True))
@@ -43,8 +48,7 @@ class UthMobileTest(unittest.TestCase):
         self.proxy.get_proxy.return_value = self.proxy_url
         self.transport = self.enterContext(patch.object(uthMobile.requests, "Session"))
         self.request = self.transport.return_value.__enter__.return_value.request
-        payload = base64.urlsafe_b64encode(json.dumps({"exp": int(time.time()) + 86400}).encode()).decode()
-        self.token = f"header.{payload}.signature"
+        self.token = token_with_expiration(86400)
 
     def save_cached_token(self):
         self.cache.getSession.return_value = {"encrypted_token": f"encrypted:{self.token}"}
@@ -55,7 +59,10 @@ class UthMobileTest(unittest.TestCase):
         self.assertTrue(self.portal.verifyAndSaveUser(17, "student", "password")[0])
         self.assertTrue(self.portal.verifyAndSaveUser(18, "student", "password")[0])
         first, second, third = self.request.call_args_list
-        self.assertEqual(first.args, ("POST", f"{uthMobile.BASE_URL}/user/login"))
+        self.assertTrue(all(
+            call.args == ("POST", f"{uthMobile.BASE_URL}/user/login")
+            for call in (first, second, third)
+        ))
         self.assertEqual(
             first.kwargs["headers"],
             {"Accept": "application/json", "User-Agent": uthMobile.USER_AGENT, "Connection": "close"},
@@ -174,6 +181,24 @@ class UthMobileTest(unittest.TestCase):
         self.assertEqual(schedule.kwargs["headers"]["Authorization"], f"Bearer {self.token}")
         self.db.upsertUserCredentials.assert_not_called()
 
+    def test_expired_android_token_is_replaced_before_requesting_schedule(self):
+        expired_token = token_with_expiration(-60)
+        self.cache.getSession.return_value = {"encrypted_token": f"encrypted:{expired_token}"}
+        self.request.side_effect = [
+            response(200, {"success": True, "token": self.token}),
+            response(200, {"success": True, "body": []}),
+        ]
+        self.assertEqual(self.portal.getClassesByDate(17, "student", "password", "09/12/2026"), ([], None))
+        login, schedule = self.request.call_args_list
+        self.assertEqual(login.args[0], "POST")
+        self.assertEqual(schedule.kwargs["headers"]["Authorization"], f"Bearer {self.token}")
+
+    def test_cached_token_ttl_cannot_outlast_jwt_expiration(self):
+        with patch.object(self.portal.time, "time", return_value=1_800_000_000):
+            self.assertEqual(self.portal._token_ttl(token_with_expiration(30)), 30)
+            self.assertEqual(self.portal._token_ttl(token_with_expiration(-1)), 0)
+            self.assertEqual(self.portal._token_ttl("invalid"), 0)
+
     def test_second_unauthorized_response_invalidates_new_token(self):
         self.save_cached_token()
         new_token = self.token + "-new"
@@ -220,10 +245,54 @@ class UthMobileTest(unittest.TestCase):
         self.request.assert_called_once()
         self.cache.deleteSession.assert_not_called()
 
+    def test_cached_challenge_stops_automatic_login(self):
+        self.cache.redisClient.get.return_value = uthMobile.CHALLENGE
+        self.assertEqual(
+            self.portal.getClassesByDate(17, "student", "password", "09/12/2026"),
+            (False, uthMobile.CHALLENGE),
+        )
+        self.transport.assert_not_called()
+
+    def test_login_distinguishes_rate_limit_and_invalid_credentials(self):
+        self.request.side_effect = [
+            response(429, headers={"Retry-After": "120"}),
+            response(200, {"success": False, "message": "Sai mật khẩu"}),
+        ]
+        self.assertEqual(self.portal.verifyAndSaveUser(17, "student", "password"), (False, uthMobile.LIMITED))
+        self.cache.redisClient.set.assert_called_once_with(
+            "portal-mobile:login-status:17", uthMobile.LIMITED, ex=120,
+        )
+        self.assertEqual(self.portal.verifyAndSaveUser(18, "student", "password"), (False, uthMobile.INVALID))
+        self.db.upsertUserCredentials.assert_not_called()
+        self.cache.saveSession.assert_not_called()
+
+    def test_forbidden_login_handles_non_object_json_as_an_error(self):
+        self.request.return_value = response(403, [])
+        ok, message = self.portal.verifyAndSaveUser(17, "student", "password")
+        self.assertFalse(ok)
+        self.assertIn("403", message)
+        self.db.upsertUserCredentials.assert_not_called()
+
     def test_login_waits_for_otp_when_success_does_not_contain_jwt(self):
         self.request.return_value = response(200, {"success": True, "body": "sv"})
         self.assertEqual(self.portal.verifyAndSaveUser(17, "student", "password"), (False, uthMobile.OTP_REQUIRED))
         self.db.upsertUserCredentials.assert_not_called()
+
+    def test_login_does_not_cache_token_from_incomplete_auth_response(self):
+        self.request.return_value = response(200, {"success": True, "status": 2004, "token": self.token})
+        self.assertEqual(self.portal.verifyAndSaveUser(17, "student", "password"), (False, uthMobile.UNEXPECTED))
+        self.db.upsertUserCredentials.assert_not_called()
+        self.cache.saveSession.assert_not_called()
+
+    def test_html_schedule_is_reported_as_invalid(self):
+        self.save_cached_token()
+        self.request.return_value = response(200, headers={"content-type": "text/html"})
+        self.request.return_value.json.side_effect = ValueError("not JSON")
+        self.assertEqual(
+            self.portal.getClassesByDate(17, "student", "password", "09/12/2026"),
+            (False, "Dữ liệu lịch học Portal không hợp lệ."),
+        )
+        self.request.assert_called_once()
 
     def test_invalid_schedule_is_not_displayed_as_a_day_off(self):
         self.save_cached_token()

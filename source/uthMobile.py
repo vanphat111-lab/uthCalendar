@@ -86,7 +86,8 @@ def login(chat_id, user, password):
             return None, CHALLENGE, None
         # 403 JSON — có thể thiếu field payload
         try:
-            msg = response.json().get("message", "")
+            data = response.json()
+            msg = data.get("message", "") if isinstance(data, dict) else ""
         except ValueError:
             msg = ""
         print(f"[login] 403 JSON: {msg}")
