@@ -1,5 +1,3 @@
-version: "3.8"
-
 services:
   # Cloudflare WARP - Cổng kết nối bảo mật cho Bot và Worker
   uth_warp:
@@ -84,48 +82,22 @@ services:
     networks:
       - uth-network
     environment:
-      - CELERY_BROKER_URL=redis://uth_redis:6379/0
-      - PYTHONUNBUFFERED=1
-      - TZ=Asia/Ho_Chi_Minh
-      - TELE_TOKEN=${TELE_TOKEN}
-      - ADMIN_ID=${ADMIN_ID}
-      - DB_HOST=${DB_HOST}
-      - DB_NAME=${DB_NAME}
-      - DB_USER=${DB_USER}
-      - DB_PASS=${DB_PASS}
-      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
-      - WEATHER_API_KEY=${WEATHER_API_KEY}
-      - PAYOS_CLIENT_ID=${PAYOS_CLIENT_ID}
-      - PAYOS_API_KEY=${PAYOS_API_KEY}
-      - PAYOS_CHECKSUM_KEY=${PAYOS_CHECKSUM_KEY}
-      - WARP_PROXY_URL=socks5://uth_warp:1080
-      - WARP_PROXIES=socks5://uth_warp:1080,socks5://uth_warp_2:1080
-
-  portal_auth:
-    image: vanphat111/uth-calendar:portal-auth-latest
-    build:
-      context: .
-      dockerfile: Dockerfile.portal-auth
-    restart: unless-stopped
-    init: true
-    shm_size: 512m
-    mem_limit: 1g
-    cpus: 2
-    security_opt:
-      - seccomp=./docker/seccomp-playwright.json
-    healthcheck:
-      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 2).close()"]
-      interval: 15s
-      timeout: 3s
-      retries: 3
-    depends_on:
-      - uth_warp
-      - uth_warp_2
-    networks:
-      - uth-network
-    environment:
-      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
-      - PORTAL_BROWSER_PROXIES=${PORTAL_BROWSER_PROXIES:-socks5://uth_warp:1080,socks5://uth_warp_2:1080}
+      CELERY_BROKER_URL: "redis://uth_redis:6379/0"
+      PYTHONUNBUFFERED: "1"
+      TZ: "Asia/Ho_Chi_Minh"
+      TELE_TOKEN: "${TELE_TOKEN}"
+      ADMIN_ID: "${ADMIN_ID}"
+      DB_HOST: "${DB_HOST}"
+      DB_NAME: "${DB_NAME}"
+      DB_USER: "${DB_USER}"
+      DB_PASS: "${DB_PASS}"
+      ENCRYPTION_KEY: "${ENCRYPTION_KEY}"
+      WEATHER_API_KEY: "${WEATHER_API_KEY}"
+      PAYOS_CLIENT_ID: "${PAYOS_CLIENT_ID}"
+      PAYOS_API_KEY: "${PAYOS_API_KEY}"
+      PAYOS_CHECKSUM_KEY: "${PAYOS_CHECKSUM_KEY}"
+      WARP_PROXY_URL: "socks5://uth_warp:1080"
+      WARP_PROXIES: "socks5://uth_warp:1080,socks5://uth_warp_2:1080"
 
   # Worker VIP - Chỉ xử lý hàng ưu tiên
   worker_vip:
@@ -144,24 +116,20 @@ services:
         condition: service_started
       uth_warp_2:
         condition: service_started
-      portal_auth:
-        condition: service_started
-        required: false
     environment:
-      - TELE_TOKEN=${TELE_TOKEN}
-      - PORTAL_AUTH_WORKER_URL=http://portal_auth:8080/login
-      - DB_HOST=${DB_HOST}
-      - DB_NAME=${DB_NAME}
-      - DB_USER=${DB_USER}
-      - DB_PASS=${DB_PASS}
-      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
-      - WEATHER_API_KEY=${WEATHER_API_KEY}
-      - PAYOS_CLIENT_ID=${PAYOS_CLIENT_ID}
-      - PAYOS_API_KEY=${PAYOS_API_KEY}
-      - PAYOS_CHECKSUM_KEY=${PAYOS_CHECKSUM_KEY}
-      - WARP_PROXY_URL=socks5://uth_warp:1080
-      - WARP_PROXIES=socks5://uth_warp:1080,socks5://uth_warp_2:1080
-      - ADMIN_ID=${ADMIN_ID}
+      TELE_TOKEN: "${TELE_TOKEN}"
+      DB_HOST: "${DB_HOST}"
+      DB_NAME: "${DB_NAME}"
+      DB_USER: "${DB_USER}"
+      DB_PASS: "${DB_PASS}"
+      ENCRYPTION_KEY: "${ENCRYPTION_KEY}"
+      WEATHER_API_KEY: "${WEATHER_API_KEY}"
+      PAYOS_CLIENT_ID: "${PAYOS_CLIENT_ID}"
+      PAYOS_API_KEY: "${PAYOS_API_KEY}"
+      PAYOS_CHECKSUM_KEY: "${PAYOS_CHECKSUM_KEY}"
+      WARP_PROXY_URL: "socks5://uth_warp:1080"
+      WARP_PROXIES: "socks5://uth_warp:1080,socks5://uth_warp_2:1080"
+      ADMIN_ID: "${ADMIN_ID}"
 
   # Worker Low - Xử lý đa nhiệm
   worker_low:
@@ -180,24 +148,20 @@ services:
         condition: service_started
       uth_warp_2:
         condition: service_started
-      portal_auth:
-        condition: service_started
-        required: false
     environment:
-      - TELE_TOKEN=${TELE_TOKEN}
-      - PORTAL_AUTH_WORKER_URL=http://portal_auth:8080/login
-      - DB_HOST=${DB_HOST}
-      - DB_NAME=${DB_NAME}
-      - DB_USER=${DB_USER}
-      - DB_PASS=${DB_PASS}
-      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
-      - WEATHER_API_KEY=${WEATHER_API_KEY}
-      - PAYOS_CLIENT_ID=${PAYOS_CLIENT_ID}
-      - PAYOS_API_KEY=${PAYOS_API_KEY}
-      - PAYOS_CHECKSUM_KEY=${PAYOS_CHECKSUM_KEY}
-      - WARP_PROXY_URL=socks5://uth_warp:1080
-      - WARP_PROXIES=socks5://uth_warp:1080,socks5://uth_warp_2:1080
-      - ADMIN_ID=${ADMIN_ID}
+      TELE_TOKEN: "${TELE_TOKEN}"
+      DB_HOST: "${DB_HOST}"
+      DB_NAME: "${DB_NAME}"
+      DB_USER: "${DB_USER}"
+      DB_PASS: "${DB_PASS}"
+      ENCRYPTION_KEY: "${ENCRYPTION_KEY}"
+      WEATHER_API_KEY: "${WEATHER_API_KEY}"
+      PAYOS_CLIENT_ID: "${PAYOS_CLIENT_ID}"
+      PAYOS_API_KEY: "${PAYOS_API_KEY}"
+      PAYOS_CHECKSUM_KEY: "${PAYOS_CHECKSUM_KEY}"
+      WARP_PROXY_URL: "socks5://uth_warp:1080"
+      WARP_PROXIES: "socks5://uth_warp:1080,socks5://uth_warp_2:1080"
+      ADMIN_ID: "${ADMIN_ID}"
 
   # Celery Beat - Lập lịch định kỳ
   celery_beat:
@@ -211,13 +175,13 @@ services:
       - uth_redis
       - uth_db
     environment:
-      - TELE_TOKEN=${TELE_TOKEN}
-      - DB_HOST=${DB_HOST}
-      - DB_NAME=${DB_NAME}
-      - DB_USER=${DB_USER}
-      - DB_PASS=${DB_PASS}
-      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
-      - WEATHER_API_KEY=${WEATHER_API_KEY}
+      TELE_TOKEN: "${TELE_TOKEN}"
+      DB_HOST: "${DB_HOST}"
+      DB_NAME: "${DB_NAME}"
+      DB_USER: "${DB_USER}"
+      DB_PASS: "${DB_PASS}"
+      ENCRYPTION_KEY: "${ENCRYPTION_KEY}"
+      WEATHER_API_KEY: "${WEATHER_API_KEY}"
 
   # Flower - Giám sát Celery
   flower:

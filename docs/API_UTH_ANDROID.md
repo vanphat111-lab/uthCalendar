@@ -202,23 +202,9 @@ Ngoài Retrofit, app lấy ảnh đại diện nhị phân qua `GET api/v1/user/
 - Dashboard có GPA, điểm rèn luyện và tiến độ tổng hợp. **Chưa có endpoint mobile cho lịch thi hoặc bảng điểm chi tiết.**
 - Hộp thông báo đọc `body.items` và `body.meta`. UI dùng trang đầu là 1, kích thước mặc định 20, dừng khi `meta.hasMore` là `false`.
 
-### ✅ Khuyến nghị cho uthCalendar
+### Tích hợp trong UTH_Calendar
 
-Với các phát hiện trên, phần auth của `uthCalendar` có thể **đơn giản hoá đáng kể**:
-
-| Thành phần hiện tại | Cần không? | Ghi chú |
-| --- | --- | --- |
-| Chromium worker `portal_auth` | ❌ Bỏ (nếu chỉ lịch) | Thay bằng 1 curl login mobile |
-| Patchright | ❌ Bỏ | Không cần browser |
-| Cloudflare WARP | ❌ Bỏ | Mobile API không bị Cloudflare chặn (chỉ cần UA okhttp) |
-| `PORTAL_BROWSER_PROXIES` | ❌ Bỏ | Không cần proxy |
-| Fernet encryption password | ✅ Giữ | Nếu bot multi-user, cần mã hoá password DB |
-| Celery + Redis | ⚠️ Optional | Chỉ cần nếu scale nhiều user |
-| PostgreSQL | ⚠️ Optional | Chỉ cần nếu multi-user |
-
-**Nếu chỉ 1 user:** bỏ hết, dùng script Python + cron. Login 1 curl, token 30 ngày, gọi `/api/v1/lichhoc/ngay` hàng ngày.
-
-**Nếu multi-user Telegram bot:** giữ Celery + DB, thay `portal_auth` bằng hàm `login_mobile()` (1 request POST). Không cần Chromium/WARP.
+Bot dùng API Android UTH cho đăng nhập, lịch ngày, lịch tuần và nhắc lịch. Celery gọi API bằng hồ sơ thiết bị theo cấu hình hợp tác với UTH. Redis giữ JWT đã mã hóa theo hạn của phiên, còn PostgreSQL lưu thông tin đăng nhập đã mã hóa bằng Fernet để đăng nhập lại khi cần. Cấu hình triển khai nằm trong [README](../readme.md#cấu-hình-api-android-uth).
 
 ## Schema phía client
 

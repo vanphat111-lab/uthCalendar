@@ -5,7 +5,7 @@
 import telebot, os, threading, schedule, time, sys
 import teleBot, cronService, database as db
 import task
-from utils import log, PORTAL_ENABLED, TZ_NAME
+from utils import log, TZ_NAME
 
 critical_vars = ["TELE_TOKEN", "ADMIN_ID", "ENCRYPTION_KEY", "DB_HOST", "DB_NAME", "DB_USER", "DB_PASS", "CELERY_BROKER_URL"]
 missing_critical = [v for v in critical_vars if not os.getenv(v)]
@@ -31,11 +31,10 @@ bot = telebot.TeleBot(os.getenv("TELE_TOKEN"))
 adminId = os.getenv("ADMIN_ID")
 
 def runScheduler():
-    if PORTAL_ENABLED:
-        schedule.every().day.at("05:00").do(cronService.autoCheckAndNotify, bot)
-        schedule.every().day.at("12:00").do(cronService.autoCheckAndNotify, bot)
-        schedule.every().day.at("17:00").do(cronService.autoCheckAndNotify, bot)
-        schedule.every().day.at("19:00").do(cronService.autoCheckAndNotify, bot, 1)
+    schedule.every().day.at("05:00").do(cronService.autoCheckAndNotify, bot)
+    schedule.every().day.at("12:00").do(cronService.autoCheckAndNotify, bot)
+    schedule.every().day.at("17:00").do(cronService.autoCheckAndNotify, bot)
+    schedule.every().day.at("19:00").do(cronService.autoCheckAndNotify, bot, 1)
     schedule.every().monday.at("19:00").do(cronService.autoScanAllUsers, bot)
     while True:
         schedule.run_pending()

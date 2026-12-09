@@ -7,7 +7,7 @@ import traceback
 
 from dateutil.utils import today
 import database as db
-from utils import log, PORTAL_ENABLED
+from utils import log
 import task
 from datetime import datetime, timedelta
 import redisManager
@@ -15,9 +15,6 @@ import redisManager
 
 
 def autoCheckAndNotify(bot, dayOffset=0):
-    if not PORTAL_ENABLED:
-        return
-
     today = datetime.now().date()
     targetDate = today + timedelta(days=dayOffset)
     dateStr = targetDate.strftime("%d/%m/%Y")
