@@ -4,7 +4,7 @@
 
 import base64
 from collections import defaultdict
-from datetime import datetime, time as clock_time, timedelta
+from datetime import datetime, time as clock_time, timedelta, timezone
 from html import escape
 import json
 import math
@@ -16,6 +16,7 @@ import database as db
 import utils
 import redisManager
 import uthMobile
+from ics import config as ics_config
 
 SESSION_SERVICE = "portal-mobile"
 
@@ -131,10 +132,13 @@ def _invalidate_token(chat_id, rejected):
         utils.log("WARN", "Không thể xóa phiên Portal bị từ chối.")
 
 
-def _get_classes(chat_id, user, password, target_date, *, daily):
+def _get_classes(chat_id, user, password, target_date, *, daily, monthly=False):
+    observed_at = datetime.now(timezone.utc) if daily and ics_config.api_url() else None
     try:
         date = datetime.strptime(target_date, "%d/%m/%Y").date()
-        if not daily:
+        if monthly:
+            date = date.replace(day=1)
+        elif not daily:
             date -= timedelta(days=date.weekday())
         if redisManager.redisClient.get(_login_status_key(chat_id)) == uthMobile.LIMITED:
             return False, uthMobile.LIMITED
@@ -142,12 +146,17 @@ def _get_classes(chat_id, user, password, target_date, *, daily):
         if not token:
             return False, message
 
-        response = uthMobile.schedule(token, date.isoformat(), daily=daily)
+        def fetch(token):
+            if monthly:
+                return uthMobile.monthly_schedule(token, date.isoformat())
+            return uthMobile.schedule(token, date.isoformat(), daily=daily)
+
+        response = fetch(token)
         if response is not None and response.status_code == 401 and not uthMobile.is_challenge(response):
             token, message = _session(chat_id, user, password, rejected=token)
             if not token:
                 return False, message
-            response = uthMobile.schedule(token, date.isoformat(), daily=daily)
+            response = fetch(token)
             if response is None:
                 return False, "Không thể kết nối đến máy chủ trường sau khi làm mới phiên."
 
@@ -176,6 +185,10 @@ def _get_classes(chat_id, user, password, target_date, *, daily):
                     return False, "Portal chưa trả được lịch học."
                 classes = data.get("body")
                 if isinstance(classes, list) and all(isinstance(item, dict) for item in classes):
+                    if observed_at is not None:
+                        from ics.observations import observe_portal
+
+                        observe_portal(chat_id, classes, observed_at, expected_day=date)
                     return classes, None
         return False, f"Portal chưa trả được lịch học (HTTP {response.status_code})."
     except (ValueError, TypeError):
@@ -190,6 +203,10 @@ def get_classes_by_week(chat_id, user, password, targetDate):
 
 def getClassesByDate(chatId, user, password, targetDate):
     return _get_classes(chatId, user, password, targetDate, daily=True)
+
+
+def get_classes_by_month(chat_id, user, password, month_start):
+    return _get_classes(chat_id, user, password, month_start.strftime("%d/%m/%Y"), daily=False, monthly=True)
 
 
 def verifyAndSaveUser(chatId, mssv, password):
@@ -315,6 +332,7 @@ def formatCalendarMessage(chatId, dateStr, isAuto=False):
         return f"🎉 Ngày {dateStr} bạn được nghỉ nè!"
     
 def format_week_calendar_message(chat_id, startDateStr):
+    observed_at = datetime.now(timezone.utc) if ics_config.api_url() else None
     u = db.getUserCredentials(chat_id)
     if not u:
         return "❌ Bạn chưa đăng ký tài khoản Portal."
@@ -341,6 +359,10 @@ def format_week_calendar_message(chat_id, startDateStr):
             week_data[date_key].append(item)
 
     _complete_weekly_times(chat_id, raw_user, raw_pass, week_data)
+    if observed_at is not None:
+        from ics.observations import observe_portal
+
+        observe_portal(chat_id, [item for items in week_data.values() for item in items], observed_at)
 
     msg = f"📅 <b>LỊCH HỌC CẢ TUẦN</b>\n"
     msg += f"<i>(Từ {monday.strftime('%d/%m')} đến {(monday + timedelta(days=6)).strftime('%d/%m')})</i>\n"

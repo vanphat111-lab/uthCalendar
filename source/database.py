@@ -14,6 +14,7 @@ from psycopg2.extras import RealDictCursor
 from psycopg2.pool import PoolError, ThreadedConnectionPool
 
 from utils import log
+from ics.repository import SCHEMA as ICS_SCHEMA, revoke_on_user_deletion
 
 
 DB_CONFIG = {
@@ -333,6 +334,8 @@ def initDb() -> bool:
                     ON user_deletion_logs (deleted_at)
                     """
                 )
+
+                cursor.execute(ICS_SCHEMA)
 
             log(
                 "INFO", ("Hệ thống Database đã sẵn sàng " "(Users & Completed Tasks)."))
@@ -742,13 +745,15 @@ def get_expired_retention_requests() -> list[str]:
 def delete_user_completely(chat_id: int | str, reason: str) -> bool:
     """Delete all PostgreSQL data for a user in one transaction."""
     try:
-        with transaction() as (_, cursor):
+        with transaction(dictCursor=True) as (_, cursor):
             cursor.execute(
                 "SELECT 1 FROM users WHERE chat_id = %s FOR UPDATE",
                 (str(chat_id),),
             )
             if cursor.fetchone() is None:
                 return False
+
+            revoke_on_user_deletion(cursor, chat_id)
 
             cursor.execute(
                 """

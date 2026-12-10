@@ -20,6 +20,8 @@ from telebot import types
 from contextlib import contextmanager
 from html import escape
 import traceback
+from time import monotonic
+from ics import config as ics_config, source_scan as ics_source_scan, sync as ics_sync, telegram as ics_telegram
 from celery.exceptions import Retry
 # import urllib.parse
 # from zoneinfo import ZoneInfo
@@ -27,6 +29,42 @@ from celery.exceptions import Retry
 # Khởi tạo Bot để gửi tin nhắn
 bot = TeleBot(os.getenv("TELE_TOKEN"))
 WEATHER_API_KEY = os.getenv("WEATHER_API_KEY")
+
+
+@app.task(name="tasks.icsActionTask", ignore_result=True)
+def icsActionTask(chat_id, message_id, action):
+    ics_telegram.run_action(bot, chat_id, message_id, action)
+
+
+@app.task(name="tasks.icsPublishTask", ignore_result=True)
+def icsPublishTask(chat_id, external_id):
+    ics_sync.process_subscription(chat_id, external_id=external_id)
+
+
+@app.task(name="tasks.icsSourceTick", ignore_result=True)
+def icsSourceTick():
+    ics_source_scan.enqueue_due()
+
+
+@app.task(name="tasks.icsFetchTask", ignore_result=True)
+def icsFetchTask(chat_id, external_id, source, lease):
+    ics_source_scan.process_job(chat_id, external_id, source, lease)
+
+
+@app.task(name="tasks.icsMaintenanceTask", ignore_result=True)
+def icsMaintenanceTask():
+    if not ics_config.api_url():
+        return
+    try:
+        stop_at = monotonic() + 5
+        ics_sync.process_revocations(stop_at=stop_at)
+        for row in ics_sync.ready_subscriptions():
+            if monotonic() >= stop_at:
+                break
+            ics_sync.process_subscription(row["chat_id"])
+    except Exception:
+        log("WARN", "Không thể hoàn tất lượt xử lý ICS.")
+
 
 def editTaskStatus(chatId, messageId, text):
     try:
