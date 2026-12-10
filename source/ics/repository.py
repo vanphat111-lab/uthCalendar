@@ -35,6 +35,25 @@ CREATE TABLE IF NOT EXISTS ics_events (
 CREATE INDEX IF NOT EXISTS ics_events_unpublished_idx
     ON ics_events(external_id, mode, source, observed_at) WHERE NOT published;
 
+CREATE TABLE IF NOT EXISTS ics_portal_aliases (
+    external_id UUID NOT NULL REFERENCES ics_subscriptions(external_id) ON DELETE CASCADE,
+    alias_uid UUID NOT NULL,
+    event_uid UUID NOT NULL,
+    is_slot BOOLEAN NOT NULL,
+    observed_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (external_id, alias_uid)
+);
+
+CREATE INDEX IF NOT EXISTS ics_portal_aliases_event_idx ON ics_portal_aliases(external_id, event_uid)
+    WHERE is_slot;
+
+CREATE TABLE IF NOT EXISTS ics_portal_duplicates (
+    external_id UUID NOT NULL REFERENCES ics_subscriptions(external_id) ON DELETE CASCADE,
+    duplicate_uid UUID NOT NULL,
+    keep_uid UUID NOT NULL,
+    PRIMARY KEY (external_id, duplicate_uid)
+);
+
 CREATE TABLE IF NOT EXISTS ics_scan_coverage (
     external_id UUID NOT NULL REFERENCES ics_subscriptions(external_id) ON DELETE CASCADE,
     scope TEXT NOT NULL,
@@ -123,8 +142,11 @@ def queue_scan(cursor, external_id, source):
 def pending_events(cursor, external_id, mode, sources, *, limit=100):
     cursor.execute("""
         SELECT uid, component, observed_at
-        FROM ics_events
+        FROM ics_events e
         WHERE external_id = %s AND mode = %s AND source = ANY(%s) AND NOT published
+            AND NOT EXISTS (
+                SELECT 1 FROM ics_portal_duplicates d WHERE d.external_id = e.external_id AND d.duplicate_uid = e.uid
+            )
         ORDER BY observed_at, uid
         LIMIT %s
     """, (external_id, mode, sources, limit))

@@ -1,4 +1,5 @@
 from datetime import date, datetime, time, timezone
+from dataclasses import dataclass
 from html import unescape
 import re
 from unicodedata import category
@@ -95,7 +96,14 @@ def _event(external_id, identity, title, start, *, color, categories, end=None, 
     return uid, {"component": ["vevent", properties, []]}
 
 
-def portal_event(external_id, item, *, expected_day=None):
+@dataclass(frozen=True)
+class PortalEvent:
+    id_uid: str | None
+    slot_uid: str | None
+    event: dict
+
+
+def portal_observation(external_id, item, *, expected_day=None):
     try:
         raw_day = item.get("ngayBatDauHoc")
         day = datetime.strptime(raw_day, "%d/%m/%Y").date() if raw_day else expected_day
@@ -110,13 +118,13 @@ def portal_event(external_id, item, *, expected_day=None):
         return None
     record_id = _id(item.get("id"))
     section = clean_text(item.get("maLopHocPhan"))
-    if record_id:
-        identity = f"portal:id:{record_id}"
-    else:
-        first, last = item.get("tuTiet"), item.get("denTiet")
-        if not section or type(first) is not int or type(last) is not int or not 0 < first <= last:
-            return None
-        identity = f"portal:period:{section}:{day.isoformat()}:{first}:{last}"
+    first, last = item.get("tuTiet"), item.get("denTiet")
+    identity = f"portal:id:{record_id}" if record_id else None
+    slot = None
+    if section and type(first) is int and type(last) is int and 0 < first <= last:
+        slot = f"portal:period:{section}:{day.isoformat()}:{first}:{last}"
+    if identity is None and slot is None:
+        return None
     room = clean_text(item.get("tenPhong"))
     campus = clean_text(item.get("coSoToDisplay"))
     location = room or campus
@@ -124,13 +132,14 @@ def portal_event(external_id, item, *, expected_day=None):
         location = f"{room}, {campus}"
     suspended = item.get("isTamNgung") is True
     url = clean_url(item.get("link"), hosts=MOODLE_HOSTS.values(), paths=("/course/view.php",), section=section)
-    return _event(
-        external_id, identity, f"[Tạm ngưng] {title}" if suspended else title, start,
+    uid, event = _event(
+        external_id, identity or slot, f"[Tạm ngưng] {title}" if suspended else title, start,
         end=end, location=location, url=url, transparent=suspended,
         color="crimson" if suspended else "royalblue",
         categories=["Lịch học", "Tạm ngưng"] if suspended else ["Lịch học"],
         description="Buổi học này đã được Portal đánh dấu tạm ngưng." if suspended else None,
     )
+    return PortalEvent(uid if identity else None, str(uuid5(UUID(external_id), slot)) if slot else None, event)
 
 
 def deadline_event(external_id, item, system):

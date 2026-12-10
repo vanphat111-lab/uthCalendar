@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source"))
 from ics.client import Client
 from ics.errors import ExternalIdConflict, RateLimited, RevisionConflict, Unavailable
 from ics.http import Transport
-from ics.mapper import clean_url, deadline_event, portal_event
+from ics.mapper import clean_url, deadline_event, portal_observation
 
 
 EXTERNAL = "b6426a25-6a50-4d58-95a4-0b779ca390d1"
@@ -32,7 +32,8 @@ def properties(event):
 
 class MappingTest(unittest.TestCase):
     def test_portal_uid_and_content(self):
-        uid, event = portal_event(EXTERNAL, PORTAL_ROW)
+        mapped = portal_observation(EXTERNAL, PORTAL_ROW)
+        uid, event = mapped.id_uid, mapped.event
         props = properties(event)
         self.assertEqual(props["dtstart"], ["2026-12-10T00:00:00Z"])
         self.assertEqual(props["dtend"], ["2026-12-10T02:15:00Z"])
@@ -43,15 +44,16 @@ class MappingTest(unittest.TestCase):
         self.assertNotIn("secret", json.dumps(event))
         self.assertNotIn("omit-", json.dumps(event))
         for suspended in (True, False):
-            updated_id, updated = portal_event(EXTERNAL, {
+            update = portal_observation(EXTERNAL, {
                 **PORTAL_ROW, "isTamNgung": suspended, "tuGio": "07:30",
             })
-            self.assertEqual(uid, updated_id)
+            self.assertEqual(uid, update.id_uid)
+            updated = update.event
             updated_props = properties(updated)
             self.assertEqual(updated_props["color"], ["crimson" if suspended else "royalblue"])
             self.assertEqual("transp" in updated_props, suspended)
             self.assertEqual(updated["component"][2], [])
-        self.assertIsNone(portal_event(EXTERNAL, {**PORTAL_ROW, "denGio": ""}))
+        self.assertIsNone(portal_observation(EXTERNAL, {**PORTAL_ROW, "denGio": ""}))
 
     def test_deadlines_are_filtered_and_namespaced(self):
         event = {

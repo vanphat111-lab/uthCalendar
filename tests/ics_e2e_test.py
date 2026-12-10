@@ -300,3 +300,84 @@ auth:
                 day.assert_called_once()
         self.assertEqual(self.db.fetchOne("SELECT COUNT(*) FROM ics_events")[0], 2)
         self.publish.assert_called_once()
+
+    def test_portal_slot_reuses_the_uid_and_releases_the_previous_slot_after_a_move(self):
+        from datetime import date
+        from ics.observations import observe_portal
+
+        sync = self.sync
+        sync.set_source(101, "portal", True)
+        sync.process_subscription(101)
+        day = date(2026, 12, 10)
+        stamp = datetime.now(timezone.utc)
+        first = {**PORTAL_FIXTURE, "maLopHocPhan": "SECTION-A", "tuTiet": 1, "denTiet": 3}
+        observe_portal(101, [{**first, "id": None}], stamp, expected_day=day)
+        self.assertEqual(self.db.fetchOne("SELECT COUNT(*) FROM ics_events")[0], 0)
+        observe_portal(101, [first], stamp + timedelta(seconds=1), expected_day=day)
+        uid, = self.db.fetchOne("SELECT uid FROM ics_events")
+        for index, other_id in enumerate((None, 99), start=2):
+            observe_portal(101, [{**first, "id": other_id, "tenPhong": "B203"}],
+                           stamp + timedelta(seconds=index), expected_day=day)
+        self.assertEqual(self.db.fetchAll("SELECT uid FROM ics_events"), [(uid,)])
+
+        moved = {**first, "id": 99, "tuTiet": 4, "denTiet": 6, "tuGio": "10:00", "denGio": "12:00"}
+        replacement = {**first, "id": 101}
+        observe_portal(101, [moved, replacement], stamp + timedelta(seconds=4), expected_day=day)
+        sync.process_subscription(101)
+        feed = self.feed(sync.feed_url(101))
+        self.assertEqual(feed.content.count(b"BEGIN:VEVENT"), 2)
+        self.assertIn(f"UID:{uid}".encode(), feed.content)
+
+    def test_portal_repairs_a_matching_legacy_duplicate_without_touching_other_events(self):
+        from datetime import date
+        from ics.mapper import portal_observation
+        from ics.observations import observe_portal
+        from ics.portal_events import _with_uid
+        from ics.repository import OBSERVATION_MODE, remember_events
+
+        sync = self.sync
+        sync.set_source(101, "portal", True)
+        sync.process_subscription(101)
+        day = date(2026, 12, 10)
+        stamp = datetime.now(timezone.utc)
+        first = {**PORTAL_FIXTURE, "maLopHocPhan": "SECTION-A", "tuTiet": 1, "denTiet": 3}
+        other = {**first, "id": 100, "maLopHocPhan": "SECTION-B"}
+        external_id, = self.db.fetchOne("SELECT external_id FROM ics_subscriptions")
+        item = portal_observation(external_id, first, expected_day=day)
+        with self.db.transaction(dictCursor=True) as (_, cursor):
+            remember_events(cursor, external_id, "portal", OBSERVATION_MODE, {
+                item.slot_uid: _with_uid(item.event, item.slot_uid),
+            }, stamp)
+        # Seed the second historical UID without having the new observer resolve it.
+        with self.db.transaction(dictCursor=True) as (_, cursor):
+            remember_events(cursor, external_id, "portal", OBSERVATION_MODE, {
+                item.id_uid: item.event,
+            }, stamp)
+        observe_portal(101, [other], stamp + timedelta(seconds=1), expected_day=day)
+        sync.process_subscription(101)
+        url = sync.feed_url(101)
+        self.assertEqual(self.feed(url).content.count(b"BEGIN:VEVENT"), 3)
+
+        client = sync._client()
+        calendar_id = sync.settings(101)["calendar_id"]
+        page = client.list_events(calendar_id)
+        legacy = next(
+            item_view for item_view in page.data["items"]
+            if ["uid", {}, "text", item.slot_uid] in item_view["component"][1]
+        )
+        client.update_event(calendar_id, legacy["id"], page.revision, {
+            "properties": {"summary": [["summary", {}, "text", "Fixture sửa ngoài bot"]]},
+        })
+        observe_portal(101, [first, other], stamp + timedelta(seconds=2), expected_day=day)
+        sync.process_subscription(101)
+        self.assertEqual(self.feed(url).content.count(b"BEGIN:VEVENT"), 3)
+
+        revision = client.get_calendar(calendar_id).revision
+        client.replace_event(calendar_id, legacy["id"], revision, _with_uid(item.event, item.slot_uid)["component"])
+        observe_portal(101, [first, other], stamp + timedelta(seconds=3), expected_day=day)
+        sync.process_subscription(101)
+        content = self.feed(url).content
+        self.assertEqual(content.count(b"BEGIN:VEVENT"), 2)
+        self.assertIn(f"UID:{item.id_uid}".encode(), content)
+        self.assertNotIn(f"UID:{item.slot_uid}".encode(), content)
+        self.assertEqual(self.db.fetchOne("SELECT COUNT(*) FROM ics_portal_duplicates")[0], 0)

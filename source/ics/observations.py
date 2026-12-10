@@ -5,15 +5,35 @@ from redisManager import redisClient
 from utils import log
 
 from . import config, repository
-from .mapper import PORTAL_TZ, deadline_event, portal_event
+from .mapper import PORTAL_TZ, deadline_event
+from .portal_events import resolve_portal_events
+
+
+def portal_days_needing_daily(chat_id, dates):
+    if not dates or not config.api_url():
+        return set()
+    try:
+        rows = db.fetchAll("""
+            SELECT wanted.day
+            FROM ics_subscriptions s CROSS JOIN unnest(%s::date[]) AS wanted(day)
+            WHERE s.chat_id = %s AND s.portal_since IS NOT NULL AND NOT s.delete_pending
+                AND NOT EXISTS (
+                    SELECT 1 FROM ics_scan_coverage c
+                    WHERE c.external_id = s.external_id AND c.scope = 'portal_day' AND c.period = wanted.day
+                        AND c.observed_at >= GREATEST(s.portal_since, NOW() - INTERVAL '15 minutes')
+                )
+        """, (dates, str(chat_id)))
+        return {day.strftime("%d/%m/%Y") for day, in rows}
+    except Exception:
+        log("WARN", "Không thể kiểm tra các ngày Portal đã đồng bộ.")
+        return set()
 
 
 def observe_portal(chat_id, rows, observed_at, *, expected_day=None):
     _observe(
         chat_id, "portal", rows, observed_at,
-        lambda external_id, item: portal_event(external_id, item, expected_day=expected_day),
         scope="portal_day", coverage={expected_day: {}} if expected_day is not None else None,
-        require_all=True,
+        expected_day=expected_day,
     )
 
 
@@ -76,7 +96,7 @@ def observe_deadline_months(chat_id, system, payload, responses, observed_at):
     return set()
 
 
-def _observe(chat_id, source, rows, observed_at, mapper, *, scope=None, coverage=None, require_all=False):
+def _observe(chat_id, source, rows, observed_at, mapper=None, *, scope=None, coverage=None, expected_day=None):
     if not (rows or coverage) or not config.api_url():
         return False
     try:
@@ -89,16 +109,20 @@ def _observe(chat_id, source, rows, observed_at, mapper, *, scope=None, coverage
             row = cursor.fetchone()
             if row is None or row[f"{source}_since"] is None or observed_at < row[f"{source}_since"]:
                 return False
-            events = map_observation(row["external_id"], rows, mapper)
+            cleanup = False
+            if source == "portal":
+                events, cleanup = resolve_portal_events(cursor, row["external_id"], rows, observed_at, expected_day)
+            else:
+                events = map_observation(row["external_id"], rows, mapper)
             pending = repository.remember_events(
                 cursor, row["external_id"], source, repository.OBSERVATION_MODE, events, observed_at,
             )
-            if coverage and (not require_all or len(events) == len(rows)):
+            if coverage and (source != "portal" or len(events) == len(rows)):
                 repository.remember_coverage(cursor, row["external_id"], scope, coverage, observed_at)
     except Exception:
         log("WARN", "Không thể ghi nhận dữ liệu cho đồng bộ ICS.")
         return False
-    if pending:
+    if pending or cleanup:
         enqueue_publication(chat_id, row["external_id"])
     return True
 

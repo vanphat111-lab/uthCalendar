@@ -120,6 +120,8 @@ def request_delete(chat_id):
             WHERE chat_id = %s
         """, (str(chat_id),))
         cursor.execute("DELETE FROM ics_events WHERE external_id = %s", (row["external_id"],))
+        cursor.execute("DELETE FROM ics_portal_duplicates WHERE external_id = %s", (row["external_id"],))
+        cursor.execute("DELETE FROM ics_portal_aliases WHERE external_id = %s", (row["external_id"],))
         cursor.execute("DELETE FROM ics_scan_jobs WHERE external_id = %s", (row["external_id"],))
         cursor.execute("DELETE FROM ics_scan_coverage WHERE external_id = %s", (row["external_id"],))
         return row["external_id"]
@@ -201,27 +203,93 @@ def _properties(event):
     return {prop[0]: prop for prop in event["component"][1] if prop[0] not in SERVER_PROPERTIES}
 
 
-def _reconcile(client, calendar_id, revision, events):
-    remaining = {row["uid"]: row for row in events}
+def _listed_events(client, calendar_id, revision):
     cursor = None
     seen_cursors = set()
-    while remaining:
+    while True:
         page = client.list_events(calendar_id, cursor=cursor, limit=200)
         if page.revision != revision:
             raise RevisionConflict("revision_mismatch")
-        for remote in page.data["items"]:
-            props = _properties(remote)
-            uid = props.get("uid", [None] * 4)[3]
-            row = remaining.get(uid)
-            if row and props == _properties(row["component"]) and remote["component"][2] == row["component"]["component"][2]:
-                del remaining[uid]
+        yield from page.data["items"]
         cursor = page.data.get("next_cursor")
         if not cursor:
             break
         if cursor in seen_cursors:
             raise ProtocolError("invalid_event_cursor")
         seen_cursors.add(cursor)
+
+
+def _reconcile(client, calendar_id, revision, events):
+    remaining = {row["uid"]: row for row in events}
+    for remote in _listed_events(client, calendar_id, revision):
+        props = _properties(remote)
+        uid = props.get("uid", [None] * 4)[3]
+        row = remaining.get(uid)
+        if row and props == _properties(row["component"]) and remote["component"][2] == row["component"]["component"][2]:
+            del remaining[uid]
+            if not remaining:
+                break
     return [row["component"] for row in remaining.values()]
+
+
+def _portal_duplicate_matches(remote, expected):
+    def producer_properties(event):
+        return sorted(
+            (prop for prop in event["component"][1] if prop[0] not in SERVER_PROPERTIES),
+            key=lambda prop: prop[0],
+        )
+
+    return (
+        remote["component"][0] == expected["component"][0] == "vevent"
+        and producer_properties(remote) == producer_properties(expected)
+        and remote["component"][2] == expected["component"][2]
+    )
+
+
+def _repair_portal_duplicates(cursor, client, row):
+    cursor.execute("""
+        SELECT d.duplicate_uid, d.keep_uid, duplicate.component
+        FROM ics_portal_duplicates d
+        JOIN ics_events duplicate ON duplicate.external_id = d.external_id
+            AND duplicate.uid = d.duplicate_uid AND duplicate.mode = %s AND duplicate.source = 'portal'
+        JOIN ics_events keeper ON keeper.external_id = d.external_id
+            AND keeper.uid = d.keep_uid AND keeper.mode = duplicate.mode AND keeper.source = 'portal'
+        WHERE d.external_id = %s AND keeper.published
+        ORDER BY d.duplicate_uid LIMIT 10
+    """, (repository.OBSERVATION_MODE, row["external_id"]))
+    candidates = cursor.fetchall()
+    if not candidates:
+        return
+    calendar_id = row["calendar_id"]
+    revision = _read_calendar(client, calendar_id, row["external_id"]).revision
+    wanted = {candidate[key] for candidate in candidates for key in ("keep_uid", "duplicate_uid")}
+    remote_events = {}
+    for event in _listed_events(client, calendar_id, revision):
+        props = _properties(event)
+        uid = props.get("uid", [None] * 4)[3]
+        if uid in wanted and "recurrence-id" not in props:
+            remote_events[uid] = event
+            if remote_events.keys() >= wanted:
+                break
+
+    for candidate in candidates:
+        keep_uid, duplicate_uid = candidate["keep_uid"], candidate["duplicate_uid"]
+        duplicate = remote_events.get(duplicate_uid)
+        if keep_uid not in remote_events or (duplicate and not _portal_duplicate_matches(duplicate, candidate["component"])):
+            # An outside writer changed the evidence. Do not delete either event.
+            log("WARN", "Bỏ qua dọn trùng Portal vì dữ liệu feed đã thay đổi.")
+        else:
+            if duplicate:
+                revision = client.delete_event(calendar_id, duplicate["id"], revision).revision
+            cursor.execute("""
+                DELETE FROM ics_events WHERE external_id = %s AND mode = %s AND uid = %s AND source = 'portal'
+            """, (row["external_id"], repository.OBSERVATION_MODE, duplicate_uid))
+            cursor.execute("""
+                UPDATE ics_portal_aliases SET event_uid = %s WHERE external_id = %s AND event_uid = %s
+            """, (keep_uid, row["external_id"], duplicate_uid))
+        cursor.execute("""
+            DELETE FROM ics_portal_duplicates WHERE external_id = %s AND duplicate_uid = %s
+        """, (row["external_id"], duplicate_uid))
 
 
 def _sync_batch(cursor, client, row, sources):
@@ -280,6 +348,8 @@ def process_subscription(chat_id, *, external_id=None):
                 _provision(cursor, client, row)
             else:
                 _sync_batch(cursor, client, row, sources)
+                if "portal" in sources:
+                    _repair_portal_duplicates(cursor, client, row)
         except ICSError as exc:
             _failure(cursor, row, exc)
         else:
@@ -356,6 +426,9 @@ def ready_subscriptions():
         WHERE NOT s.delete_pending AND (s.retry_at <= NOW() OR (s.retry_at IS NULL AND s.failures = 0))
             AND (s.rotate_revision IS NOT NULL
                 OR (s.calendar_id IS NULL AND (s.portal_since IS NOT NULL OR s.deadline_since IS NOT NULL))
+                OR (s.portal_since IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM ics_portal_duplicates d WHERE d.external_id = s.external_id
+                ))
                 OR EXISTS (
                     SELECT 1 FROM ics_events e WHERE e.external_id = s.external_id AND e.mode = %s AND NOT e.published
                         AND ((e.source = 'portal' AND s.portal_since IS NOT NULL)

@@ -266,16 +266,19 @@ def _class_key(item):
     return None
 
 
-def _complete_weekly_times(chat_id, user, password, week_data):
+def _complete_weekly_times(chat_id, user, password, week_data, *, ics_days=()):
     for date_str, classes in week_data.items():
         missing = [item for item in classes if not _class_time(item, "tuGio") and _class_key(item)]
-        if not missing:
+        if not missing and date_str not in ics_days:
             continue
 
         daily_classes, _ = getClassesByDate(chat_id, user, password, date_str)
         if daily_classes is False:
-            # Keep the weekly result usable if the daily endpoint is unavailable.
-            break
+            if missing:
+                # Keep the weekly result usable if the daily endpoint is unavailable.
+                break
+            ics_days = ()
+            continue
 
         times = defaultdict(set)
         for item in daily_classes:
@@ -332,7 +335,6 @@ def formatCalendarMessage(chatId, dateStr, isAuto=False):
         return f"🎉 Ngày {dateStr} bạn được nghỉ nè!"
     
 def format_week_calendar_message(chat_id, startDateStr):
-    observed_at = datetime.now(timezone.utc) if ics_config.api_url() else None
     u = db.getUserCredentials(chat_id)
     if not u:
         return "❌ Bạn chưa đăng ký tài khoản Portal."
@@ -358,11 +360,14 @@ def format_week_calendar_message(chat_id, startDateStr):
         if date_key in week_data:
             week_data[date_key].append(item)
 
-    _complete_weekly_times(chat_id, raw_user, raw_pass, week_data)
-    if observed_at is not None:
-        from ics.observations import observe_portal
+    ics_days = ()
+    if ics_config.api_url():
+        from ics.observations import portal_days_needing_daily
 
-        observe_portal(chat_id, [item for items in week_data.values() for item in items], observed_at)
+        ics_days = portal_days_needing_daily(chat_id, [
+            datetime.strptime(day, "%d/%m/%Y").date() for day, classes in week_data.items() if classes
+        ])
+    _complete_weekly_times(chat_id, raw_user, raw_pass, week_data, ics_days=ics_days)
 
     msg = f"📅 <b>LỊCH HỌC CẢ TUẦN</b>\n"
     msg += f"<i>(Từ {monday.strftime('%d/%m')} đến {(monday + timedelta(days=6)).strftime('%d/%m')})</i>\n"
