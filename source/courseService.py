@@ -4,11 +4,12 @@
 
 from curl_cffi import requests
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import database as db
 import utils
 import re
 import redisManager
+from ics import config as ics_config
 
 MOODLE_SYSTEMS = {
     "course": {
@@ -150,43 +151,62 @@ def fetchMoodleSession(username, password, system="course"):
             utils.log("ERROR", f"Lỗi login Moodle {displayName}: {e}")
             return None, None
 
+def monthlyCalendarPayload(months):
+    return [
+        {"index": index, "methodname": "core_calendar_get_calendar_monthly_view",
+         "args": {"year": str(month.year), "month": str(month.month), "courseid": 1, "day": 1, "view": "month"}}
+        for index, month in enumerate(months)
+    ]
+
+
 def prepareMonthlyPayload(startDate, numDays):
     now_ts = int(startDate.timestamp())
     end_ts = now_ts + (numDays * 24 * 60 * 60)
     endDate = datetime.fromtimestamp(end_ts)
-    
-    payload = [{
-        "index": 0,
-        "methodname": "core_calendar_get_calendar_monthly_view",
-        "args": {
-            "year": str(startDate.year), "month": str(startDate.month),
-            "courseid": 1, "day": 1, "view": "month"
-        }
-    }]
+    month = startDate.date().replace(day=1)
+    lastMonth = endDate.date().replace(day=1)
+    months = [month]
+    while month < lastMonth:
+        month = (month + timedelta(days=32)).replace(day=1)
+        months.append(month)
+    return monthlyCalendarPayload(months), now_ts, end_ts
 
-    currentYear = startDate.year
-    currentMonth = startDate.month
-    index = 1
 
-    while (currentYear, currentMonth) != (endDate.year, endDate.month):
-        if currentMonth == 12:
-            currentMonth = 1
-            currentYear += 1
-        else:
-            currentMonth += 1
+def _request_calendar(cookieDict, sesskey, payload, system):
+    url = f"{getMoodleSystem(system)['base_url']}/lib/ajax/service.php?sesskey={sesskey}"
+    with requests.Session(impersonate="chrome") as session:
+        session.cookies.update(cookieDict)
+        session.headers.update({"Connection": "close", "Accept": "application/json, text/plain, */*"})
+        return session.post(url, json=payload, timeout=15)
 
-        payload.append({
-            "index": index,
-            "methodname": "core_calendar_get_calendar_monthly_view",
-            "args": {
-                "year": str(currentYear), "month": str(currentMonth),
-                "courseid": 1, "day": 1, "view": "month"
-            }
-        })
 
-        index += 1
+def fetchIcsDeadlineMonths(chat_id, user, password, system, months):
+    from ics.http import retry_after_seconds
+    from ics.observations import observe_deadline_months
 
-    return payload, now_ts, end_ts
+    observed_at = datetime.now(timezone.utc)
+    session, sesskey = getValidCourseSession(chat_id, user, password, system=system)
+    if not session or not sesskey:
+        return set(), 900, False
+    payload = monthlyCalendarPayload(months)
+    response = _request_calendar(session, sesskey, payload, system)
+    if response.status_code in (429, 503):
+        return set(), retry_after_seconds(response.headers.get("Retry-After")) or 300, True
+    if response.status_code in (401, 403):
+        redisManager.deleteSession(chat_id, getMoodleSystem(system)["session_key"])
+        return set(), 900, False
+    if response.status_code != 200:
+        return set(), 300, False
+    responses = response.json()
+    if isinstance(responses, list) and any(
+        isinstance(item, dict) and item.get("error") is True
+        and isinstance(item.get("exception"), dict)
+        and item["exception"].get("errorcode") in ("invalidsesskey", "requireloginerror", "notloggedin")
+        for item in responses
+    ):
+        redisManager.deleteSession(chat_id, getMoodleSystem(system)["session_key"])
+    return observe_deadline_months(chat_id, system, payload, responses, observed_at), 0, False
+
 
 def getDeadlineMessages(
     chatId,
@@ -196,75 +216,83 @@ def getDeadlineMessages(
     numDays=7,
     system="course",
 ):
-    config = getMoodleSystem(system)
-    baseUrl = config["base_url"]
-    displayName = config["display_name"]
+    displayName = getMoodleSystem(system)["display_name"]
     if startDate is None:
         startDate = datetime.now()
-        
     payload, startTs, endTs = prepareMonthlyPayload(startDate, numDays)
-    url = f"{baseUrl}/lib/ajax/service.php?sesskey={sesskey}"
-    
-    with requests.Session(impersonate="chrome") as s:
-        s.cookies.update(cookieDict)
-        # Thêm headers mặc định cho Moodle Session
-        s.headers.update({
-            "Connection": "close",
-            "Accept": "application/json, text/plain, */*",
-        })
-        
+    observed_at = datetime.now(timezone.utc) if ics_config.api_url() else None
+
+    try:
+        r = _request_calendar(cookieDict, sesskey, payload, system)
+
         try:
-            r = s.post(url, json=payload, timeout=15)
-            
-            try:
-                responses = r.json()
-            except Exception:
-                utils.log("ERROR", f"Moodle {displayName} Deadline: Server không trả về JSON. Mã HTTP: {r.status_code}. Nội dung: {r.text[:500]}")
-                return None
+            responses = r.json()
+        except Exception:
+            utils.log("ERROR", f"Moodle {displayName} Deadline: Server không trả về JSON. Mã HTTP: {r.status_code}. Nội dung: {r.text[:500]}")
+            return None
 
-            if responses and isinstance(responses, list) and responses[0].get('error'):
-                utils.log("WARN", f"Session Moodle {displayName} của {chatId} đã hết hạn")
-                return None
-            
-            allEvents = []
-            completedIds = db.getCompletedTaskIds(chatId)
+        if observed_at is not None and r.status_code == 200:
+            from ics.observations import observe_deadline_months
 
-            for res in responses:
-                if res.get('error'): continue
-                for week in res['data']['weeks']:
-                    for day in week['days']:
-                        for event in day['events']:
-                            if startTs <= event['timesort'] <= endTs:
-                                if not any(e['id'] == event['id'] for e in allEvents):
-                                    allEvents.append(event)
-            
-            allEvents.sort(key=lambda x: x['timesort'])
-            
-            msgList = []
-            for e in allEvents:
-                dueDt = (datetime.fromtimestamp(e["timesort"]) - timedelta(minutes=30))
-                dueStr = dueDt.strftime('%d/%m/%Y %H:%M')
-                isDone = str(e['id']) in completedIds
-                status = "✅ Đã xong" if isDone else "❌ Chưa xong"
-                
-                text = (
-                    f"🔔 <a href='{e.get('url')}'><b>{e['name']}</b></a>\n"
-                    f"━━━━━━━━━━━━━━━━━━\n"
-                    f"📝 <b>Trạng thái:</b> {status}\n"
-                    f"📚 <b>Môn:</b> {e['course']['fullname']}\n"
-                    f"⏰ <b>Hạn:</b> <code>{dueStr}</code>"
-                )
+            observe_deadline_months(chatId, system, payload, responses, observed_at)
 
-                msgList.append({
-                    "text": text,
-                    "callback": f"undone_{e['id']}" if isDone else f"done_{e['id']}",
-                    "btnText": "❌ Đánh dấu chưa xong" if isDone else "✅ Đánh dấu hoàn thành"
-                })
-            return msgList
+        if responses and isinstance(responses, list) and responses[0].get('error'):
+            utils.log("WARN", f"Session Moodle {displayName} của {chatId} đã hết hạn")
+            return None
 
-        except Exception as e:
-            utils.log("ERROR", f"Lỗi lấy deadline {displayName}: {e}")
-        return None
+        allEvents = []
+        completedIds = db.getCompletedTaskIds(chatId)
+
+        for res in responses:
+            if res.get('error'): continue
+            for week in res['data']['weeks']:
+                for day in week['days']:
+                    for event in day['events']:
+                        if startTs <= event['timesort'] <= endTs:
+                            if not any(e['id'] == event['id'] for e in allEvents):
+                                allEvents.append(event)
+
+        allEvents.sort(key=lambda x: x['timesort'])
+
+        if observed_at is not None and r.status_code == 200 and isinstance(responses, list) and (
+            len(responses) == len(payload) and all(res.get("error") is False for res in responses)
+        ):
+            from ics.mapper import PORTAL_TZ
+            from ics.observations import observe_deadlines
+
+            today = observed_at.astimezone(PORTAL_TZ).date()
+            before = today + timedelta(days=90)
+            outside_window = [
+                event for event in allEvents
+                if not today <= datetime.fromtimestamp(event["timesort"], PORTAL_TZ).date() < before
+            ]
+            observe_deadlines(chatId, outside_window, observed_at, system)
+
+        msgList = []
+        for e in allEvents:
+            dueDt = (datetime.fromtimestamp(e["timesort"]) - timedelta(minutes=30))
+            dueStr = dueDt.strftime('%d/%m/%Y %H:%M')
+            isDone = str(e['id']) in completedIds
+            status = "✅ Đã xong" if isDone else "❌ Chưa xong"
+            
+            text = (
+                f"🔔 <a href='{e.get('url')}'><b>{e['name']}</b></a>\n"
+                f"━━━━━━━━━━━━━━━━━━\n"
+                f"📝 <b>Trạng thái:</b> {status}\n"
+                f"📚 <b>Môn:</b> {e['course']['fullname']}\n"
+                f"⏰ <b>Hạn:</b> <code>{dueStr}</code>"
+            )
+
+            msgList.append({
+                "text": text,
+                "callback": f"undone_{e['id']}" if isDone else f"done_{e['id']}",
+                "btnText": "❌ Đánh dấu chưa xong" if isDone else "✅ Đánh dấu hoàn thành"
+            })
+        return msgList
+
+    except Exception as e:
+        utils.log("ERROR", f"Lỗi lấy deadline {displayName}: {e}")
+    return None
 
 def scanAllDeadlines(
     bot,

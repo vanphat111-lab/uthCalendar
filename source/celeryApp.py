@@ -10,6 +10,7 @@ from celery.signals import worker_process_init, worker_process_shutdown
 import database as db
 from utils import log
 import utils
+from ics.config import api_url as ics_api_url
 
 
 REDIS_URL = os.getenv('CELERY_BROKER_URL', 'redis://uth_redis:6379/0')
@@ -45,6 +46,11 @@ app.conf.update(
         
         'tasks.periodicPortalTask': {'queue': 'low_priority'},
         'tasks.periodicCourseTask': {'queue': 'low_priority'},
+        'tasks.icsActionTask': {'queue': 'low_priority'},
+        'tasks.icsMaintenanceTask': {'queue': 'low_priority'},
+        'tasks.icsPublishTask': {'queue': 'low_priority'},
+        'tasks.icsSourceTick': {'queue': 'low_priority'},
+        'tasks.icsFetchTask': {'queue': 'low_priority'},
         'tasks.checkPaymentTask': {'queue': 'low_priority'},
         'tasks.retentionMaintenanceTask': {'queue': 'low_priority'},
         'tasks.retentionRequestAllTask': {'queue': 'low_priority'},
@@ -67,3 +73,15 @@ app.conf.beat_schedule = {
         'schedule': crontab(minute=0, hour='4-22'),
     },
 }
+
+if ics_api_url():
+    app.conf.beat_schedule["ics-maintenance"] = {
+        "task": "tasks.icsMaintenanceTask",
+        "schedule": 60,
+        "options": {"expires": 55},
+    }
+    app.conf.beat_schedule["ics-source-scan"] = {
+        "task": "tasks.icsSourceTick",
+        "schedule": 60,
+        "options": {"expires": 55},
+    }

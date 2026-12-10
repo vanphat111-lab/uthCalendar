@@ -2,4 +2,7 @@
 !requirements.txt
 !source/
 !source/*.py
+!source/ics/
+!source/ics/*.py
+source/ics/__pycache__/
 source/test*.py
