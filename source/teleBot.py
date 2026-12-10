@@ -19,6 +19,7 @@ import retention_service
 import admin_handlers
 import admin_security
 import redisManager
+from ics import telegram as ics_telegram
 # from zoneinfo import ZoneInfo
 
 adminId = admin_security.get_primary_admin_id()
@@ -28,10 +29,10 @@ def mainMenu(chatId):
     markup.add("🏛️ Portal Menu", "📚 Course Menu")
     markup.add("🔑 Đăng ký", "📩 Góp ý/Báo lỗi")
 
+    actions = ["🛠️ Kiểm tra hệ thống", ics_telegram.BUTTON]
     if payosService.payos:
-        markup.add("🛠️ Kiểm tra hệ thống", "💰 Donate")
-    else:
-        markup.add("🛠️ Kiểm tra hệ thống")
+        actions.append("💰 Donate")
+    markup.row(*actions)
 
     if admin_security.is_admin(chatId):
         btn_admin = types.KeyboardButton("⚙️ Admin Panel")
@@ -240,6 +241,7 @@ def registerHandlers(bot):
 
 
     admin_handlers.register_admin_handlers(bot)
+    ics_telegram.register_handlers(bot, task.icsActionTask)
 
     @bot.callback_query_handler(func=lambda call: call.data.startswith('donate_'))
     def onDonateCallback(call):

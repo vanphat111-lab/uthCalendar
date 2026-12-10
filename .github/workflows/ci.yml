@@ -34,7 +34,7 @@ jobs:
       - name: Check Python syntax
         run: python -m compileall -q source
 
-      - name: Run Portal Android unit tests
+      - name: Run Python unit tests
         run: python -m unittest discover -s tests -p '*_test.py'
 
 
@@ -60,6 +60,9 @@ jobs:
 
       - name: Validate Docker Compose
         run: docker compose config --quiet
+
+      - name: Validate ICS profile
+        run: docker compose --profile ics config --quiet
 
 
   docker-build:

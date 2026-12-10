@@ -132,3 +132,11 @@ def schedule(token, date, *, daily):
         params={"date": date},
         headers={"Authorization": f"Bearer {token}"},
     )
+
+
+def monthly_schedule(token, month_start):
+    return _request(
+        "GET", "lichhoc/thang",
+        params={"date": month_start},
+        headers={"Authorization": f"Bearer {token}"},
+    )

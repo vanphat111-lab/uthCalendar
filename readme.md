@@ -81,6 +81,8 @@ Compose cấu hình Redis broker tại `redis://uth_redis:6379/0`.
 
 ## 📦 Hướng dẫn triển khai (Docker)
 
+ICS có profile thử nghiệm trong Docker Compose. Xem [cách chạy test và bật profile ICS](docs/ICS_SUBSCRIPTION.md).
+
 Máy chủ cần Docker Compose và thiết bị `/dev/net/tun` cho Cloudflare WARP.
 Trên máy chủ 1 CPU, dùng cấu hình mặc định một tiến trình mỗi worker.
 

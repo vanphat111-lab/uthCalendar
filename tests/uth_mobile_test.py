@@ -153,6 +153,27 @@ class UthMobileTest(unittest.TestCase):
         self.assertEqual(message.count("<code>Tiết 1–3</code>"), 2)
         self.assertEqual(self.request.call_count, 2)
 
+    def test_ics_week_uses_only_the_daily_response_to_publish(self):
+        self.save_cached_token()
+        weekly = {
+            "maLopHocPhan": "A", "tenMonHoc": "Buổi mẫu", "ngayBatDauHoc": "07/12/2026",
+            "tuTiet": 1, "denTiet": 3, "tuGio": "06:45", "denGio": "09:15",
+        }
+        daily = {**weekly, "id": 17}
+        self.request.side_effect = [
+            response(200, {"success": True, "body": [weekly]}),
+            response(200, {"success": True, "body": [daily]}),
+        ]
+        with patch.dict("os.environ", {"ICS_API_URL": "http://icsd:8081"}):
+            with patch("ics.observations.portal_days_needing_daily", return_value={"07/12/2026"}):
+                with patch("ics.observations.observe_portal") as observe:
+                    message = self.portal.format_week_calendar_message(17, "09/12/2026")
+        self.assertIn("<code>06:45</code>", message)
+        self.assertEqual(self.request.call_count, 2)
+        self.assertEqual(self.request.call_args.args, ("GET", f"{uthMobile.BASE_URL}/lichhoc/ngay"))
+        observe.assert_called_once()
+        self.assertEqual(observe.call_args.args[1], [daily])
+
     def test_rejected_token_triggers_one_login_and_one_schedule_retry(self):
         self.save_cached_token()
         new_token = self.token + "-new"

@@ -204,12 +204,13 @@ def delete_user_by_request(bot, call):
         bot.answer_callback_query(call.id, "⚠️ Yêu cầu này đã hết hạn hoặc đã được xử lý.", show_alert=True)
         return False
 
+    has_ics = db.fetchOne("SELECT 1 FROM ics_subscriptions WHERE chat_id = %s", (str(chat_id),))
     if not delete_user_data(chat_id, "user_requested"):
         bot.answer_callback_query(call.id, "❌ Không thể xóa dữ liệu lúc này. Vui lòng thử lại.", show_alert=True)
         return False
 
     bot.edit_message_text(
-        RETENTION_DELETED_MESSAGE,
+        RETENTION_DELETED_MESSAGE + ("\n\nLịch ICS đang được thu hồi." if has_ics else ""),
         chat_id,
         call.message.message_id,
         parse_mode="HTML",
