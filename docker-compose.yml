@@ -98,6 +98,7 @@ services:
       PAYOS_CHECKSUM_KEY: "${PAYOS_CHECKSUM_KEY}"
       WARP_PROXY_URL: "socks5://uth_warp:1080"
       WARP_PROXIES: "socks5://uth_warp:1080,socks5://uth_warp_2:1080"
+      ICS_API_URL: "${ICS_API_URL:-}"
 
   # Worker VIP - Chỉ xử lý hàng ưu tiên
   worker_vip:
@@ -131,6 +132,8 @@ services:
       WARP_PROXIES: "socks5://uth_warp:1080,socks5://uth_warp_2:1080"
       ADMIN_ID: "${ADMIN_ID}"
 
+      ICS_API_URL: "${ICS_API_URL:-}"
+
   # Worker Low - Xử lý đa nhiệm
   worker_low:
     image: vanphat111/uth-calendar:latest
@@ -139,6 +142,7 @@ services:
     command: python -m celery -A task worker -Q high_priority,low_priority,portal --concurrency=${CELERY_LOW_CONCURRENCY:-1} --loglevel=info
     networks:
       - uth-network
+      - ics-management
     depends_on:
       uth_redis:
         condition: service_started
@@ -162,6 +166,9 @@ services:
       WARP_PROXY_URL: "socks5://uth_warp:1080"
       WARP_PROXIES: "socks5://uth_warp:1080,socks5://uth_warp_2:1080"
       ADMIN_ID: "${ADMIN_ID}"
+      ICS_API_URL: "${ICS_API_URL:-}"
+      ICS_PRODUCER_KEY: "${ICS_PRODUCER_KEY:-}"
+      ICS_REQUEST_TIMEOUT: "${ICS_REQUEST_TIMEOUT:-15}"
 
   # Celery Beat - Lập lịch định kỳ
   celery_beat:
@@ -182,6 +189,32 @@ services:
       DB_PASS: "${DB_PASS}"
       ENCRYPTION_KEY: "${ENCRYPTION_KEY}"
       WEATHER_API_KEY: "${WEATHER_API_KEY}"
+      ICS_API_URL: "${ICS_API_URL:-}"
+
+  icsd:
+    profiles: ["ics"]
+    image: ${ICSD_IMAGE:-ghcr.io/vanphat111-lab/icsd:latest}
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - ics-management
+      - ics-feed
+    ports:
+      - "127.0.0.1:${ICSD_FEED_PORT:-8080}:8080"
+    volumes:
+      - icsd-data:/data
+      - type: bind
+        source: ${ICSD_CONFIG:-./icsd.yaml}
+        target: /etc/icsd/icsd.yaml
+        read_only: true
+        bind:
+          create_host_path: false
 
   # Flower - Giám sát Celery
   flower:
@@ -202,7 +235,11 @@ volumes:
   redis_data:
   uth_warp_data:
   uth_warp_2_data:
+  icsd-data:
 
 networks:
   uth-network:
     driver: bridge
+  ics-management:
+    internal: true
+  ics-feed:
