@@ -164,7 +164,7 @@ class UthMobileTest(unittest.TestCase):
             response(200, {"success": True, "body": [weekly]}),
             response(200, {"success": True, "body": [daily]}),
         ]
-        with patch.dict("os.environ", {"ICS_API_URL": "http://icsd:8081"}):
+        with patch.dict("os.environ", {"CALDERA_API_URL": "http://caldera:3000"}):
             with patch("ics.observations.portal_days_needing_daily", return_value={"07/12/2026"}):
                 with patch("ics.observations.observe_portal") as observe:
                     message = self.portal.format_week_calendar_message(17, "09/12/2026")

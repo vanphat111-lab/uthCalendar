@@ -10,6 +10,7 @@ import utils
 import re
 import redisManager
 from ics import config as ics_config
+from ics.mapper import moodle_display_time
 
 MOODLE_SYSTEMS = {
     "course": {
@@ -231,11 +232,6 @@ def getDeadlineMessages(
             utils.log("ERROR", f"Moodle {displayName} Deadline: Server không trả về JSON. Mã HTTP: {r.status_code}. Nội dung: {r.text[:500]}")
             return None
 
-        if observed_at is not None and r.status_code == 200:
-            from ics.observations import observe_deadline_months
-
-            observe_deadline_months(chatId, system, payload, responses, observed_at)
-
         if responses and isinstance(responses, list) and responses[0].get('error'):
             utils.log("WARN", f"Session Moodle {displayName} của {chatId} đã hết hạn")
             return None
@@ -254,23 +250,14 @@ def getDeadlineMessages(
 
         allEvents.sort(key=lambda x: x['timesort'])
 
-        if observed_at is not None and r.status_code == 200 and isinstance(responses, list) and (
-            len(responses) == len(payload) and all(res.get("error") is False for res in responses)
-        ):
-            from ics.mapper import PORTAL_TZ
-            from ics.observations import observe_deadlines
+        if observed_at is not None and r.status_code == 200:
+            from ics.observations import observe_deadline_months
 
-            today = observed_at.astimezone(PORTAL_TZ).date()
-            before = today + timedelta(days=90)
-            outside_window = [
-                event for event in allEvents
-                if not today <= datetime.fromtimestamp(event["timesort"], PORTAL_TZ).date() < before
-            ]
-            observe_deadlines(chatId, outside_window, observed_at, system)
+            observe_deadline_months(chatId, system, payload, responses, observed_at, displayed=allEvents)
 
         msgList = []
         for e in allEvents:
-            dueDt = (datetime.fromtimestamp(e["timesort"]) - timedelta(minutes=30))
+            dueDt = moodle_display_time(e["timesort"])
             dueStr = dueDt.strftime('%d/%m/%Y %H:%M')
             isDone = str(e['id']) in completedIds
             status = "✅ Đã xong" if isDone else "❌ Chưa xong"
