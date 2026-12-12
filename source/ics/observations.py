@@ -44,8 +44,10 @@ def observe_deadlines(chat_id, rows, observed_at, system):
     )
 
 
-def observe_deadline_months(chat_id, system, payload, responses, observed_at):
+def observe_deadline_months(chat_id, system, payload, responses, observed_at, *, displayed=()):
     if not isinstance(responses, list) or len(responses) != len(payload):
+        if displayed:
+            observe_deadlines(chat_id, displayed, observed_at, system)
         return set()
     today = observed_at.astimezone(PORTAL_TZ).date()
     before = today + timedelta(days=90)
@@ -87,6 +89,8 @@ def observe_deadline_months(chat_id, system, payload, responses, observed_at):
             coverage[period] = {
                 "start": max(period, today).isoformat(), "end_exclusive": min(month_end, before).isoformat(),
             }
+    # A manual Telegram scan can include dates outside the background scan window.
+    events.update((item["id"], item) for item in displayed)
     if _observe(
         chat_id, "deadline", events.values(), observed_at,
         lambda external_id, item: deadline_event(external_id, item, system),

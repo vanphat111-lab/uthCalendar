@@ -1,7 +1,8 @@
-"""Run with ICS_TEST_BINARY pointing to a local icsd build and PostgreSQL tools on PATH."""
+"""Set CALDERA_TEST_DIR to a built caldera-lite checkout to run against both databases."""
 
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
+from contextlib import closing
+import sqlite3
 import os
 from pathlib import Path
 import shutil
@@ -12,9 +13,8 @@ from tempfile import TemporaryDirectory
 import time
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
-from urllib.parse import urlsplit
 
-import requests
+
 from cryptography.fernet import Fernet
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source"))
@@ -35,13 +35,12 @@ def free_port():
         return listener.getsockname()[1]
 
 
-@skipUnless(os.getenv("ICS_TEST_BINARY") and shutil.which("initdb") and shutil.which("pg_ctl"),
-            "requires a local icsd binary and PostgreSQL tools")
+@skipUnless(os.getenv("CALDERA_TEST_DIR") and shutil.which("initdb") and shutil.which("pg_ctl"),
+            "requires a built caldera-lite checkout and PostgreSQL tools")
 class ICSIntegrationTest(TestCase):
     def setUp(self):
         directory = self.enterContext(TemporaryDirectory(prefix="uth-ics-test-"))
-        admin, self.feed_port, pg_port = free_port(), free_port(), free_port()
-        key = "synthetic-producer-key-for-local-tests"
+        admin, pg_port = free_port(), free_port()
         data_dir = Path(directory) / "pg"
         pg_log = Path(directory) / "postgres.log"
         subprocess.run(
@@ -54,40 +53,32 @@ class ICSIntegrationTest(TestCase):
         )
         self.addCleanup(subprocess.run, ["pg_ctl", "-D", str(data_dir), "-m", "fast", "-w", "stop"],
                         check=True, capture_output=True)
-        config = Path(directory) / "icsd.yaml"
-        config.write_text(f"""
-server:
-  api_host: 127.0.0.1
-  api_port: {admin}
-  feed_host: 127.0.0.1
-  feed_port: {self.feed_port}
-  feed_base_url: https://feed.example.test
-database:
-  path: {directory}/icsd.sqlite
-auth:
-  producers:
-    - id: synthetic-tests
-      enabled: true
-      keys:
-        - secret_hash: {sha256(key.encode()).hexdigest()}
-""", encoding="utf-8")
-        server = subprocess.Popen(
-            [os.environ["ICS_TEST_BINARY"], "-config", str(config)],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        )
+        checkout = Path(os.environ["CALDERA_TEST_DIR"]).resolve()
+        self.sqlite = Path(directory) / "caldera.sqlite"
+        env = {**os.environ, "DATABASE_PATH": str(self.sqlite), "PORT": str(admin),
+               "PUBLIC_BASE_URL": f"http://127.0.0.1:{admin}", "STATE_HMAC_SECRET": "1" * 64,
+               "CALDERA_ENCRYPTION_KEY": "2" * 64, "GOOGLE_CLIENT_ID": "test", "GOOGLE_CLIENT_SECRET": "test"}
+        seed = subprocess.check_output(["node", "dist/db/seed.js"], cwd=checkout, env=env, text=True)
+        key = seed.split("API Key: ")[1].strip()
+        script = """import {buildApp} from './dist/app.js';
+            import {startWorkers} from './dist/workers/index.js';
+            const app = await buildApp();
+            await app.listen({host:'127.0.0.1', port:Number(process.env.PORT)});
+            startWorkers();"""
+        server = subprocess.Popen(["node", "--input-type=module", "-e", script], cwd=checkout, env=env,
+                                  stdout=subprocess.DEVNULL)
         self.addCleanup(self.stop_process, server)
-        for _ in range(50):
+        for _ in range(100):
             try:
                 with socket.create_connection(("127.0.0.1", admin), timeout=0.2):
                     break
             except OSError:
                 if server.poll() is not None:
-                    self.fail("local icsd did not start")
+                    self.fail("caldera-lite exited during startup")
                 time.sleep(0.05)
         else:
-            self.fail("timed out waiting for local icsd")
-
-        from ics import http, observations, sync
+            self.fail("caldera-lite did not start")
+        from ics import observations, sync
         import database
         import utils
 
@@ -100,11 +91,8 @@ auth:
         self.enterContext(patch.object(utils, "cipherSuite", Fernet(Fernet.generate_key())))
         self.publish = self.enterContext(patch.object(observations, "enqueue_publication"))
         self.enterContext(patch.dict(os.environ, {
-            "ICS_API_URL": f"http://127.0.0.1:{admin}",
-            "ICS_PRODUCER_KEY": key, "ICS_REQUEST_TIMEOUT": "1",
+            "CALDERA_API_URL": f"http://127.0.0.1:{admin}", "CALDERA_API_KEY": key,
         }))
-        self.enterContext(patch.object(http, "_transport", None))
-        self.addCleanup(lambda: http._transport and http._transport.close())
         self.assertTrue(database.initDb())
         self.assertTrue(database.upsertUserCredentials(101, "synthetic", "synthetic"))
 
@@ -113,145 +101,92 @@ auth:
         process.terminate()
         process.wait(timeout=10)
 
-    def feed(self, value):
-        session = requests.Session()
-        session.trust_env = False
-        with session:
-            return session.get(f"http://127.0.0.1:{self.feed_port}{urlsplit(value).path}", timeout=2)
+    def remote(self, query):
+        with closing(sqlite3.connect(self.sqlite)) as connection:
+            return connection.execute(query).fetchall()
 
-    def test_one_feed_rotate_and_delete_user(self):
-        from ics.observations import observe_deadlines, observe_portal
-
-        sync = self.sync
-        self.assertIsNone(sync.settings(101))
-        sync.set_source(101, "portal", True)
-        row = sync.settings(101)
-        self.assertIsNotNone(row["portal_since"])
-        self.assertIsNone(row["deadline_since"])
+    def test_existing_subscription_requires_opt_in_once(self):
+        from ics.observations import observe_deadlines
+        self.sync.set_source(101, "deadline", True)
         observe_deadlines(101, [DEADLINE_FIXTURE], datetime.now(timezone.utc), "course")
-        self.assertEqual(self.db.fetchOne("SELECT COUNT(*) FROM ics_events")[0], 0)
-        sync.set_source(101, "deadline", True)
-        self.assertEqual([row["chat_id"] for row in sync.ready_subscriptions()], ["101"])
-        sync.process_subscription(101)
-        self.assertNotIn(b"BEGIN:VEVENT", self.feed(sync.feed_url(101)).content)
+        original = self.sync.settings(101)["external_id"]
+        self.db.execute("UPDATE ics_events SET published = TRUE")
+        self.db.execute("ALTER TABLE ics_subscriptions DROP COLUMN caldera_enabled")
+        self.db.execute("ALTER TABLE ics_events DROP COLUMN version")
+        self.assertTrue(self.db.initDb())
+        row = self.sync.settings(101)
+        self.assertEqual(row["external_id"], original)
+        self.assertFalse(row["caldera_enabled"])
+        self.assertIsNone(row["deadline_since"])
+        self.assertEqual(self.sync.ready_subscriptions(), [])
+        self.assertEqual(self.db.fetchAll("SELECT published FROM ics_events"), [(False,)])
+        self.sync.set_source(101, "deadline", True)
+        self.sync.process_subscription(101)
+        self.assertEqual(self.remote("SELECT count(*) FROM source_events"), [(1,)])
+        self.assertTrue(self.db.initDb())
+        self.assertTrue(self.sync.settings(101)["caldera_enabled"])
+        self.assertEqual(self.db.fetchAll("SELECT published FROM ics_events"), [(True,)])
+
+    def test_google_link_and_select_calendar(self):
+        from unittest.mock import Mock
+        from ics import telegram
+        from ics.client import Client
+        from uuid import uuid4
+        self.sync.set_source(101, "portal", True)
+        bot = Mock()
+        bot.get_me.return_value.username = "uth_test_bot"
+        telegram._destination_action(bot, 101, 9, "google")
+        keyboard = bot.edit_message_text.call_args.kwargs["reply_markup"].to_dict()["inline_keyboard"]
+        self.assertTrue(keyboard[0][0]["url"].startswith("https://accounts.google.com/"))
+
+        account = str(uuid4())
+        provider_id = "provider-" + "x" * 200
+        calendar = {"name": "Học tập", "readOnly": False, "providerCalendarId": provider_id}
+        with patch.object(Client, "request", side_effect=[{"calendars": [calendar]}, {"destinations": []},
+                                                          {"calendars": [calendar]}, {}]) as api:
+            telegram._destination_action(bot, 101, 9, "account:" + account)
+            keyboard = bot.edit_message_text.call_args.kwargs["reply_markup"].to_dict()["inline_keyboard"]
+            callback = keyboard[0][0]["callback_data"]
+            self.assertLessEqual(len(callback.encode()), 64)
+            telegram._destination_action(bot, 101, 9, callback.removeprefix("ics:"))
+            api.assert_called_with("PUT", "/v1/sync/destinations/" + account, body={"calendar_id": provider_id})
+
+    def test_delivery_replay_update_and_account_cleanup(self):
+        from ics.client import Client
+        from ics.errors import Unavailable
+        from ics.observations import observe_deadlines
+
+        self.sync.set_source(101, "deadline", True)
         now = datetime.now(timezone.utc)
-        observe_portal(101, [PORTAL_FIXTURE], now)
         observe_deadlines(101, [DEADLINE_FIXTURE], now, "course")
-        sync.process_subscription(101)
-        row = sync.settings(101)
-        self.assertEqual(len(sync._client().list_calendars().data["items"]), 1)
-        url = sync.feed_url(101)
-        encrypted, = self.db.fetchOne("SELECT feed_url_encrypted FROM ics_subscriptions WHERE chat_id = '101'")
-        self.assertNotEqual(encrypted, url)
-        self.assertIsNotNone(row["last_synced_at"])
-        feed = self.feed(url)
-        self.assertEqual(feed.status_code, 200)
-        self.assertIn(b"COLOR:royalblue", feed.content)
-        self.assertIn(b"COLOR:darkorange", feed.content)
-        revision = sync._client().get_calendar(row["calendar_id"]).revision
-        sync.request_sync(101)
-        sync.process_subscription(101)
-        self.assertEqual(sync._client().get_calendar(row["calendar_id"]).revision, revision)
+        send = Client.batch
 
-        sync.request_rotation(101)
-        self.assertIsNone(sync.feed_url(101))
-        sync.process_subscription(101)
-        new_url = sync.feed_url(101)
-        self.assertNotEqual(new_url, url)
-        self.assertEqual(self.feed(url).status_code, 404)
+        def lost_response(client, changes):
+            send(client, changes)
+            raise Unavailable("lost_response")
 
-        sync.set_source(101, "portal", False)
-        self.assertIsNone(sync.settings(101)["portal_since"])
-        self.assertIsNotNone(sync.settings(101)["deadline_since"])
-        sync.set_source(101, "deadline", False)
-        self.assertEqual(sync.ready_subscriptions(), [])
-        self.assertEqual(self.feed(new_url).status_code, 200)
+        with patch.object(Client, "batch", lost_response):
+            self.sync.process_subscription(101)
+        self.sync.request_sync(101)
+        self.sync.process_subscription(101)
+        self.assertEqual(self.remote("SELECT count(*) FROM received_event_batches"), [(1,)])
+        uid, version = self.remote("SELECT uid, version FROM source_events")[0]
+        observe_deadlines(101, [{**DEADLINE_FIXTURE, "activityname": "Mới"}], now + timedelta(seconds=2), "course")
+        observe_deadlines(101, [DEADLINE_FIXTURE], now + timedelta(seconds=1), "course")
+        self.sync.process_subscription(101)
+        stored = self.remote("SELECT uid, version, json_extract(event, '$.title') FROM source_events")
+        self.assertEqual((stored[0][0], stored[0][2]), (uid, "Mới"))
+        self.assertGreater(stored[0][1], version)
         self.assertTrue(self.db.delete_user_completely(101, "synthetic_test"))
-        self.assertIsNone(sync.settings(101))
-        sync.process_revocations()
-        self.assertEqual(self.feed(new_url).status_code, 404)
-
-    def test_lost_create_response_and_out_of_order_observation(self):
-        from ics.errors import Unavailable
-        from ics.observations import observe_portal
-
-        sync = self.sync
-        sync.set_source(101, "portal", True)
-        client = sync._client()
-        original_create = client.create_calendar
-
-        def create_and_lose_response(*args, **kwargs):
-            original_create(*args, **kwargs)
-            raise Unavailable("ics_transport_unavailable")
-
-        with patch.object(sync, "_client", return_value=client):
-            with patch.object(client, "create_calendar", side_effect=create_and_lose_response):
-                sync.process_subscription(101)
-            self.assertIsNone(sync.feed_url(101))
-            sync.request_sync(101)
-            sync.process_subscription(101)
-            sync.process_subscription(101)
-        self.assertEqual(len(client.list_calendars().data["items"]), 1)
-        url = sync.feed_url(101)
-
-        stamp = datetime.now(timezone.utc) + timedelta(seconds=1)
-        source = {**PORTAL_FIXTURE, "isTamNgung": True}
-        observe_portal(101, [source], stamp)
-        observe_portal(101, [{**source, "isTamNgung": False}], stamp - timedelta(milliseconds=1))
-        observe_portal(101, [], stamp + timedelta(seconds=1))
-        sync.process_subscription(101)
-        self.assertIn(b"COLOR:crimson", self.feed(url).content)
-
-        observe_portal(101, [{**source, "isTamNgung": False}], stamp + timedelta(seconds=2))
-        sync.process_subscription(101)
-        content = self.feed(url).content
-        self.assertIn(b"COLOR:royalblue", content)
-        self.assertEqual(content.count(b"BEGIN:VEVENT"), 1)
-        sync.request_delete(101)
-        sync.process_revocations()
-        self.assertEqual(self.feed(url).status_code, 404)
-
-    def test_revision_conflict_and_delete_without_saved_calendar_id(self):
-        from ics.errors import Unavailable
-        from ics.observations import observe_portal
-
-        sync = self.sync
-        sync.set_source(101, "portal", True)
-        sync.process_subscription(101)
-        observe_portal(101, [PORTAL_FIXTURE], datetime.now(timezone.utc))
-        row = sync.settings(101)
-        client = sync._client()
-        original_batch = client.batch_upsert
-
-        def concurrent_metadata_change(calendar_id, revision, events):
-            if client.batch_upsert.call_count == 1:
-                client.update_calendar(calendar_id, revision, {"properties": [["name", {}, "text", "Test"]]})
-            return original_batch(calendar_id, revision, events)
-
-        with patch.object(sync, "_client", return_value=client):
-            with patch.object(client, "batch_upsert", side_effect=concurrent_metadata_change) as batch:
-                sync.process_subscription(101)
-                self.assertEqual(batch.call_count, 2)
-        self.assertEqual(len(client.list_events(row["calendar_id"]).data["items"]), 1)
-
-        self.assertTrue(self.db.upsertUserCredentials(102, "synthetic", "synthetic"))
-        sync.set_source(102, "deadline", True)
-        original_create = client.create_calendar
-        created = []
-
-        def create_then_timeout(*args, **kwargs):
-            created.append(original_create(*args, **kwargs).data["feed_url"])
-            raise Unavailable("ics_transport_unavailable")
-
-        with patch.object(sync, "_client", return_value=client):
-            with patch.object(client, "create_calendar", side_effect=create_then_timeout):
-                sync.process_subscription(102)
-            self.assertIsNone(sync.settings(102)["calendar_id"])
-            self.assertTrue(self.db.delete_user_completely(102, "synthetic_test"))
-            self.db.execute("UPDATE ics_revocations SET retry_at = NOW()")
-            sync.process_revocations()
-        self.assertEqual(self.feed(created[0]).status_code, 404)
-        self.assertEqual(len(client.list_calendars().data["items"]), 1)
+        self.sync.process_revocations()
+        for _ in range(80):
+            if self.remote("SELECT phase FROM calendar_cleanups") == [("completed",)]:
+                break
+            time.sleep(0.05)
+        self.db.execute("UPDATE caldera_cleanups SET retry_at = NOW()")
+        self.sync.process_revocations()
+        self.assertEqual(self.remote("SELECT uid FROM source_events"), [])
+        self.assertEqual(self.db.fetchAll("SELECT external_id FROM caldera_cleanups"), [])
 
     def test_portal_month_jobs_use_a_future_day_once_and_enqueue_publication(self):
         from celeryApp import app
@@ -324,9 +259,9 @@ auth:
         replacement = {**first, "id": 101}
         observe_portal(101, [moved, replacement], stamp + timedelta(seconds=4), expected_day=day)
         sync.process_subscription(101)
-        feed = self.feed(sync.feed_url(101))
-        self.assertEqual(feed.content.count(b"BEGIN:VEVENT"), 2)
-        self.assertIn(f"UID:{uid}".encode(), feed.content)
+        uids = self.remote("SELECT uid FROM source_events")
+        self.assertEqual(len(uids), 2)
+        self.assertIn((uid,), uids)
 
     def test_portal_repairs_a_matching_legacy_duplicate_without_touching_other_events(self):
         from datetime import date
@@ -355,29 +290,8 @@ auth:
             }, stamp)
         observe_portal(101, [other], stamp + timedelta(seconds=1), expected_day=day)
         sync.process_subscription(101)
-        url = sync.feed_url(101)
-        self.assertEqual(self.feed(url).content.count(b"BEGIN:VEVENT"), 3)
-
-        client = sync._client()
-        calendar_id = sync.settings(101)["calendar_id"]
-        page = client.list_events(calendar_id)
-        legacy = next(
-            item_view for item_view in page.data["items"]
-            if ["uid", {}, "text", item.slot_uid] in item_view["component"][1]
-        )
-        client.update_event(calendar_id, legacy["id"], page.revision, {
-            "properties": {"summary": [["summary", {}, "text", "Fixture sửa ngoài bot"]]},
-        })
+        self.assertEqual(self.remote("SELECT count(*) FROM source_events WHERE event IS NOT NULL"), [(3,)])
         observe_portal(101, [first, other], stamp + timedelta(seconds=2), expected_day=day)
         sync.process_subscription(101)
-        self.assertEqual(self.feed(url).content.count(b"BEGIN:VEVENT"), 3)
-
-        revision = client.get_calendar(calendar_id).revision
-        client.replace_event(calendar_id, legacy["id"], revision, _with_uid(item.event, item.slot_uid)["component"])
-        observe_portal(101, [first, other], stamp + timedelta(seconds=3), expected_day=day)
-        sync.process_subscription(101)
-        content = self.feed(url).content
-        self.assertEqual(content.count(b"BEGIN:VEVENT"), 2)
-        self.assertIn(f"UID:{item.id_uid}".encode(), content)
-        self.assertNotIn(f"UID:{item.slot_uid}".encode(), content)
+        self.assertEqual(self.remote("SELECT uid FROM source_events WHERE event IS NULL"), [(item.slot_uid,)])
         self.assertEqual(self.db.fetchOne("SELECT COUNT(*) FROM ics_portal_duplicates")[0], 0)

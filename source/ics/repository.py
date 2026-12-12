@@ -9,12 +9,10 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS ics_subscriptions (
     chat_id TEXT PRIMARY KEY REFERENCES users(chat_id) ON DELETE CASCADE,
     external_id UUID NOT NULL UNIQUE,
-    calendar_id UUID,
-    feed_url_encrypted TEXT,
+    caldera_enabled BOOLEAN NOT NULL DEFAULT TRUE,
     portal_since TIMESTAMPTZ,
     deadline_since TIMESTAMPTZ,
     delete_pending BOOLEAN NOT NULL DEFAULT FALSE,
-    rotate_revision BIGINT,
     last_synced_at TIMESTAMPTZ,
     last_error TEXT,
     retry_at TIMESTAMPTZ,
@@ -83,13 +81,26 @@ WHERE NOT s.delete_pending AND (
 )
 ON CONFLICT DO NOTHING;
 
-CREATE TABLE IF NOT EXISTS ics_revocations (
+CREATE TABLE IF NOT EXISTS caldera_cleanups (
     external_id UUID PRIMARY KEY,
-    calendar_id UUID,
+    requested BOOLEAN NOT NULL DEFAULT FALSE,
     retry_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    attempts INTEGER NOT NULL DEFAULT 0,
-    delete_attempts INTEGER NOT NULL DEFAULT 0
+    attempts INTEGER NOT NULL DEFAULT 0
 );
+
+-- Old subscriptions must opt into sending data to the new service.
+ALTER TABLE ics_subscriptions ADD COLUMN IF NOT EXISTS caldera_enabled BOOLEAN;
+DELETE FROM ics_scan_jobs WHERE external_id IN
+    (SELECT external_id FROM ics_subscriptions WHERE caldera_enabled IS NULL);
+UPDATE ics_events SET published = FALSE WHERE external_id IN
+    (SELECT external_id FROM ics_subscriptions WHERE caldera_enabled IS NULL);
+UPDATE ics_subscriptions SET caldera_enabled = FALSE, portal_since = NULL, deadline_since = NULL,
+    last_synced_at = NULL, failures = 0, last_error = NULL, retry_at = NULL
+    WHERE caldera_enabled IS NULL;
+ALTER TABLE ics_subscriptions ALTER COLUMN caldera_enabled SET DEFAULT TRUE;
+CREATE SEQUENCE IF NOT EXISTS caldera_event_version;
+ALTER TABLE ics_events ADD COLUMN IF NOT EXISTS version BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE ics_events ALTER COLUMN version SET DEFAULT (2 * nextval('caldera_event_version') + 1);
 """
 
 
@@ -108,6 +119,8 @@ def remember_events(cursor, external_id, source, mode, events, observed_at):
         ON CONFLICT (external_id, mode, uid) DO UPDATE SET
             component = EXCLUDED.component,
             observed_at = EXCLUDED.observed_at,
+            version = CASE WHEN ics_events.component = EXCLUDED.component THEN ics_events.version
+                           ELSE GREATEST(ics_events.version + 2, EXCLUDED.version) END,
             published = ics_events.published AND ics_events.component = EXCLUDED.component
         WHERE ics_events.observed_at < EXCLUDED.observed_at
         RETURNING published
@@ -141,7 +154,7 @@ def queue_scan(cursor, external_id, source):
 
 def pending_events(cursor, external_id, mode, sources, *, limit=100):
     cursor.execute("""
-        SELECT uid, component, observed_at
+        SELECT uid, component, version, observed_at
         FROM ics_events e
         WHERE external_id = %s AND mode = %s AND source = ANY(%s) AND NOT published
             AND NOT EXISTS (
@@ -156,19 +169,17 @@ def pending_events(cursor, external_id, mode, sources, *, limit=100):
 def mark_published(cursor, external_id, mode, events):
     execute_values(cursor, """
         UPDATE ics_events AS e SET published = TRUE
-        FROM (VALUES %s) AS sent(uid, component, external_id, mode)
+        FROM (VALUES %s) AS sent(uid, version, external_id, mode)
         WHERE e.external_id = sent.external_id::uuid AND e.mode = sent.mode
-            AND e.uid = sent.uid::uuid AND e.component = sent.component::jsonb
-    """, [(row["uid"], Json(row["component"]), external_id, mode) for row in events])
+            AND e.uid = sent.uid::uuid AND e.version = sent.version
+    """, [(row["uid"], row["version"], external_id, mode) for row in events])
 
 
 def queue_revocation(cursor, row):
-    cursor.execute("""
-        INSERT INTO ics_revocations (external_id, calendar_id, retry_at)
-        VALUES (%s, %s, NOW() + CASE WHEN %s::uuid IS NULL THEN INTERVAL '45 seconds' ELSE INTERVAL '0' END)
-        ON CONFLICT (external_id) DO UPDATE SET calendar_id =
-            COALESCE(ics_revocations.calendar_id, EXCLUDED.calendar_id)
-    """, (row["external_id"], row["calendar_id"], row["calendar_id"]))
+    if row["caldera_enabled"]:
+        cursor.execute("""
+            INSERT INTO caldera_cleanups (external_id) VALUES (%s) ON CONFLICT DO NOTHING
+        """, (row["external_id"],))
 
 
 def revoke_on_user_deletion(cursor, chat_id):
