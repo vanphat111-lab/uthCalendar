@@ -61,8 +61,8 @@ jobs:
       - name: Validate Docker Compose
         run: docker compose config --quiet
 
-      - name: Validate ICS profile
-        run: docker compose --profile ics config --quiet
+      - name: Validate calendar profile
+        run: CALDERA_ENV_FILE=.env.caldera.example docker compose --profile calendar config --quiet
 
 
   docker-build:

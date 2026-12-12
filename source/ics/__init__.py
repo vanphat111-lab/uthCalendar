@@ -1,1 +1,1 @@
-"""UTHCalendar's integration with the external icsd service."""
+"""Calendar source collection and delivery to caldera-lite."""

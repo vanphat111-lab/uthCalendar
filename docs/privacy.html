@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Privacy Policy — UTH Calendar</title>
+  <meta name="description" content="Privacy Policy for UTH Calendar and its Google Calendar synchronization integration.">
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --primary: #0f766e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 1rem 1.25rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 1.15rem;
+      color: var(--text);
+    }
+    .nav-links {
+      display: flex;
+      gap: 1.25rem;
+      font-size: 0.95rem;
+      font-weight: 500;
+    }
+    main {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 2.25rem 1.25rem 3.5rem;
+    }
+    article {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 2rem;
+    }
+    h1 {
+      margin: 0 0 0.25rem;
+      font-size: 1.9rem;
+    }
+    .updated {
+      color: var(--muted);
+      font-size: 0.9rem;
+      margin: 0 0 1.5rem;
+    }
+    h2 {
+      margin: 1.75rem 0 0.5rem;
+      font-size: 1.2rem;
+    }
+    p, li {
+      color: var(--muted);
+    }
+    ul {
+      padding-left: 1.25rem;
+    }
+    code {
+      background: #f1f5f9;
+      padding: 0.12rem 0.35rem;
+      border-radius: 4px;
+      font-size: 0.88em;
+      color: var(--text);
+    }
+    .summary-vi {
+      margin-top: 2rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--border);
+    }
+    footer {
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      padding: 1.5rem 1.25rem;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .footer-inner {
+      max-width: 860px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="nav" aria-label="Primary">
+      <a class="brand" href="/">UTH Calendar</a>
+      <div class="nav-links">
+        <a href="/">Home</a>
+        <a href="/privacy.html">Privacy Policy</a>
+        <a href="mailto:phathovan14122006@gmail.com">Contact</a>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <article>
+      <h1>Privacy Policy</h1>
+      <p class="updated">Effective Date: December 12, 2026</p>
+
+      <p>
+        This Privacy Policy explains how <strong>UTH Calendar</strong> ("we", "our", or "the service")
+        collects, uses, stores, and protects information when you connect your Google Account to
+        synchronize class schedules, exam dates, and course deadlines from Ho Chi Minh City
+        University of Transport (UTH).
+      </p>
+
+      <h2>1. Google Account &amp; Calendar Scopes Requested</h2>
+      <p>
+        When you choose to connect Google Calendar, UTH Calendar requests OAuth 2.0 authorization
+        for Google Calendar access, specifically:
+      </p>
+      <ul>
+        <li>
+          <code>https://www.googleapis.com/auth/calendar.readonly</code> (or calendar list access)
+          &mdash; to list your Google Calendars so you can select which calendar should receive UTH events.
+        </li>
+        <li>
+          <code>https://www.googleapis.com/auth/calendar.events</code> (or <code>https://www.googleapis.com/auth/calendar</code>)
+          &mdash; to create, update, and delete UTH class, exam, and deadline events in the calendar
+          you selected.
+        </li>
+      </ul>
+      <p>
+        We also receive basic account identifiers (such as your Google account email or display name)
+        solely to display which account is connected inside the Telegram bot.
+      </p>
+
+      <h2>2. How We Use Your Information</h2>
+      <p>Your Google Calendar data and OAuth tokens are used strictly and exclusively to:</p>
+      <ul>
+        <li>Display your writable calendars so you can choose a destination calendar.</li>
+        <li>Create, update, and remove UTH schedule and deadline events in your chosen calendar.</li>
+        <li>Keep your synced events accurate when UTH schedules or deadlines change.</li>
+      </ul>
+      <p>
+        UTH Calendar does <strong>not</strong> read, analyze, or store your unrelated personal
+        calendar events, and does <strong>not</strong> use Google user data for advertising,
+        marketing, profiling, or training AI/ML models.
+      </p>
+
+      <h2>3. No Sale or Third-Party Sharing</h2>
+      <p>
+        We do <strong>not</strong> sell, rent, trade, or share your Google user data or personal
+        information with any third parties, advertisers, or data brokers. Data is transmitted only
+        between our synchronization backend and Google's official Calendar APIs over HTTPS.
+      </p>
+
+      <h2>4. Google API Services User Data Policy (Limited Use)</h2>
+      <p>
+        UTH Calendar's use and transfer of information received from Google APIs adheres to the
+        <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener noreferrer" target="_blank">
+          Google API Services User Data Policy
+        </a>, including the Limited Use requirements.
+      </p>
+
+      <h2>5. Data Storage &amp; Security</h2>
+      <p>
+        OAuth access and refresh tokens are encrypted at rest using AES-256-GCM and stored in an
+        isolated database used solely to perform your requested calendar synchronization.
+      </p>
+
+      <h2>6. Revoking Access &amp; Deleting Your Data</h2>
+      <p>You are in full control of your data and can revoke access at any time:</p>
+      <ul>
+        <li>
+          <strong>Via Telegram Bot:</strong> Open <em>Calendar Sync</em> in the UTH Calendar bot
+          and select <em>Delete events and disconnect</em> to remove synced UTH events and disconnect
+          your calendar account.
+        </li>
+        <li>
+          <strong>Via Google Account:</strong> Visit
+          <a href="https://myaccount.google.com/permissions" rel="noopener noreferrer" target="_blank">
+            Google Account Permissions
+          </a>
+          and remove access for <strong>UTH Calendar</strong>.
+        </li>
+      </ul>
+
+      <h2>7. Contact</h2>
+      <p>
+        If you have questions about this Privacy Policy or wish to request data deletion, please
+        contact: <a href="mailto:phathovan14122006@gmail.com">phathovan14122006@gmail.com</a>.
+      </p>
+
+      <section class="summary-vi" lang="vi">
+        <h2>Tóm tắt chính sách bảo mật (Tiếng Việt)</h2>
+        <p>
+          <strong>UTH Calendar</strong> chỉ yêu cầu quyền truy cập Google Calendar để hiển thị danh
+          sách lịch cho phép bạn chọn lịch đích và tự động tạo, cập nhật hoặc xóa các sự kiện lịch
+          học, lịch thi và hạn nộp bài UTH trên lịch bạn đã chọn.
+        </p>
+        <ul>
+          <li>Không đọc hay thu thập các sự kiện cá nhân khác không liên quan đến lịch UTH.</li>
+          <li>Không bán, cho thuê hay chia sẻ dữ liệu người dùng cho bất kỳ bên thứ ba nào.</li>
+          <li>Token OAuth được mã hóa khi lưu trữ (AES-256-GCM).</li>
+          <li>
+            Bạn có thể ngắt kết nối và xóa sự kiện đã đồng bộ bất kỳ lúc nào trực tiếp trong bot
+            Telegram hoặc thu hồi quyền tại
+            <a href="https://myaccount.google.com/permissions" rel="noopener noreferrer" target="_blank">
+              myaccount.google.com/permissions
+            </a>.
+          </li>
+        </ul>
+      </section>
+    </article>
+  </main>
+
+  <footer>
+    <div class="footer-inner">
+      <a href="/">&larr; Back to UTH Calendar Home</a>
+      <a href="mailto:phathovan14122006@gmail.com">phathovan14122006@gmail.com</a>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,4 +1,4 @@
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from dataclasses import dataclass
 from html import unescape
 import re
@@ -142,29 +142,33 @@ def portal_observation(external_id, item, *, expected_day=None):
     return PortalEvent(uid if identity else None, str(uuid5(UUID(external_id), slot)) if slot else None, event)
 
 
+def moodle_display_time(stamp):
+    # The Telegram deadline list displays Moodle timestamps 30 minutes earlier.
+    return datetime.fromtimestamp(stamp, PORTAL_TZ) - timedelta(minutes=30)
+
+
 def deadline_event(external_id, item, system):
-    event_type, module = item.get("eventtype"), item.get("modulename")
-    if not isinstance(event_type, str) or not isinstance(module, str):
-        return None
-    category = {
-        ("due", "assign"): "Bài tập",
-        ("close", "quiz"): "Quiz",
-    }.get((event_type, module))
+    module = item.get("modulename")
     record_id = _id(item.get("id"))
-    title = clean_text(item.get("activityname")) or clean_text(item.get("name"))
+    title = clean_text(item.get("name")) or clean_text(item.get("activityname")) or "Sự kiện Moodle"
     stamp = item.get("timesort")
-    if system not in MOODLE_HOSTS or not category or not record_id or not title or type(stamp) is not int or stamp <= 0:
+    if system not in MOODLE_HOSTS or not record_id or type(stamp) is not int or stamp <= 0:
         return None
     try:
-        start = datetime.fromtimestamp(stamp, tz=timezone.utc)
+        start = moodle_display_time(stamp)
     except (ValueError, OverflowError, OSError):
         return None
     course = item.get("course")
     name = clean_text(course.get("fullname")) if isinstance(course, dict) else ""
     path = f"/mod/{module}/view.php"
-    url = clean_url(item.get("url"), hosts=(MOODLE_HOSTS[system],), paths=(path,))
+    url = clean_url(item.get("url"), hosts=(MOODLE_HOSTS[system],), paths=(path,)) if path in URL_FIELDS else None
+    categories = ["Deadline"]
+    if module == "quiz":
+        categories.append("Quiz")
+    elif module == "assign":
+        categories.append("Bài tập")
     return _event(
         external_id, f"moodle:{system}:{record_id}", title, start,
-        color="darkorange", categories=["Deadline", category], transparent=True,
+        color="darkorange", categories=categories, transparent=True,
         description=f"Học phần: {name}" if name else None, url=url,
     )

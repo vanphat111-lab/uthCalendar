@@ -4,13 +4,12 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 import unittest
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source"))
 
-from ics.client import Client
-from ics.errors import ExternalIdConflict, RateLimited, RevisionConflict, Unavailable
-from ics.http import Transport
+from ics.client import Client, upsert_change
 from ics.mapper import clean_url, deadline_event, portal_observation
 
 
@@ -55,7 +54,7 @@ class MappingTest(unittest.TestCase):
             self.assertEqual(updated["component"][2], [])
         self.assertIsNone(portal_observation(EXTERNAL, {**PORTAL_ROW, "denGio": ""}))
 
-    def test_deadlines_are_filtered_and_namespaced(self):
+    def test_deadlines_keep_uid_and_clean_links(self):
         event = {
             "id": 17, "activityname": "Bài tập mẫu", "eventtype": "due", "modulename": "assign",
             "timesort": 1796860800, "timeduration": 3600,
@@ -66,7 +65,44 @@ class MappingTest(unittest.TestCase):
         self.assertNotIn("dtend", properties(result))
         self.assertEqual(properties(result)["url"], ["https://courses.ut.edu.vn/mod/assign/view.php?id=42"])
         self.assertNotEqual(uid, deadline_event(EXTERNAL, event, "thnn")[0])
-        self.assertIsNone(deadline_event(EXTERNAL, {**event, "eventtype": "open"}, "course"))
+        self.assertIsNone(deadline_event(EXTERNAL, {**event, "timesort": None}, "course"))
+
+    def test_telegram_and_calendar_share_moodle_milestones(self):
+        from datetime import datetime
+        from ics.mapper import PORTAL_TZ
+        from courseService import getDeadlineMessages
+
+        start = datetime(2027, 1, 2, tzinfo=PORTAL_TZ)
+        stamp = int(start.timestamp()) + 3600
+        rows = [
+            {"id": i, "timesort": stamp + i * 3600, "name": name, "activityname": "Bài 1",
+             "modulename": module, "eventtype": kind, "course": {"fullname": "Môn A"}}
+            for i, (name, module, kind) in enumerate([
+                ("Bài 1 mở", "quiz", "open"), ("Bài 1 đóng", "quiz", "close"),
+                ("Mở nộp bài", "assign", "allowsubmissionsfromdate"), ("Lịch môn", "", "course"),
+            ], 1)
+        ]
+        # A partial month can still supply valid events to the Telegram date range.
+        response = Mock(status_code=200)
+        response.json.return_value = [{"error": False, "data": {"weeks": [{"days": [{"events": rows}]}]}}]
+        with patch.dict(os.environ, {"CALDERA_API_URL": "http://caldera:3000"}), \
+                patch("courseService._request_calendar", return_value=response), \
+                patch("courseService.db.getCompletedTaskIds", return_value=set()), \
+                patch("ics.observations._observe", return_value=True) as observe:
+            messages = getDeadlineMessages(7, {}, "fixture", startDate=start)
+        observed = list(observe.call_args.args[2])
+        self.assertEqual(observed, rows)
+        self.assertEqual(len(messages), len(rows))
+        uids = set()
+        for row, msg in zip(observed, messages, strict=True):
+            uid, event = deadline_event(EXTERNAL, row, "course")
+            uids.add(uid)
+            props = properties(event)
+            self.assertEqual(props["summary"], [row["name"]])
+            self.assertIn(row["name"], msg["text"])
+            dt = datetime.fromisoformat(props["dtstart"][0].replace("Z", "+00:00")).astimezone(PORTAL_TZ)
+            self.assertIn(dt.strftime("%d/%m/%Y %H:%M"), msg["text"])
+        self.assertEqual(len(uids), len(rows))
 
     def test_url_allowlist(self):
         hosts = ("courses.ut.edu.vn",)
@@ -83,100 +119,66 @@ class MappingTest(unittest.TestCase):
                 self.assertIsNone(clean_url(value, hosts=hosts, paths=paths))
 
 class ManagementTest(unittest.TestCase):
-    def setUp(self):
-        self.transport = Transport("http://icsd.example.test:8081", "synthetic-key", 1)
-        self.addCleanup(self.transport.close)
-        patcher = patch.object(self.transport.session, "request")
-        self.request = patcher.start()
-        self.addCleanup(patcher.stop)
-        self.client = Client(self.transport)
-        self.base = f"/api/v1/calendars/{CALENDAR}"
-
-    def response(self, status, data=None, revision=None, retry=None):
-        response = self.request.return_value.__enter__.return_value
-        response.status_code = status
-        response.headers = {}
-        if revision is not None:
-            response.headers["Calendar-Revision"] = str(revision)
-        if retry is not None:
-            response.headers["Retry-After"] = retry
-        response.json.return_value = {} if data is None else data
-
-    def test_calendar_and_event_route_contract(self):
-        def check(method, path, revision=None, **kwargs):
-            self.request.assert_called_once()
-            args, options = self.request.call_args
-            self.assertEqual(args, (method, "http://icsd.example.test:8081" + path))
-            self.assertFalse(options["allow_redirects"])
-            self.assertEqual(options["headers"].get("If-Calendar-Revision"), str(revision) if revision else None)
-            for field, value in kwargs.items():
-                self.assertEqual(options[field], value)
-            self.request.reset_mock()
-
-        self.response(200, {"items": [{"id": CALENDAR, "external_id": EXTERNAL}]})
-        self.assertEqual(self.client.lookup_calendar(EXTERNAL), CALENDAR)
-        check("GET", "/api/v1/calendars", params={"external_id": EXTERNAL, "cursor": None, "limit": None})
-        self.response(201, revision=1)
-        self.client.create_calendar(EXTERNAL)
-        check("POST", "/api/v1/calendars", json={"external_id": EXTERNAL})
-        self.response(200, revision=1)
-        self.client.get_calendar(CALENDAR)
-        check("GET", self.base)
-        self.client.update_calendar(CALENDAR, 1, {"properties": []})
-        check("PATCH", self.base, 1, json={"metadata": {"properties": []}})
-        self.client.rotate_token(CALENDAR, 1)
-        check("POST", self.base + "/rotate-token", 1)
-        self.client.list_events(CALENDAR, cursor="cursor", limit=10)
-        check("GET", self.base + "/events", params={"cursor": "cursor", "limit": 10})
-        self.client.get_event(CALENDAR, EVENT)
-        check("GET", self.base + "/events/" + EVENT)
-        self.client.replace_event(CALENDAR, EVENT, 1, ["vevent", [], []])
-        check("PUT", self.base + "/events/" + EVENT, 1, json={"component": ["vevent", [], []]})
-        self.client.update_event(CALENDAR, EVENT, 1, {"alarms": []})
-        check("PATCH", self.base + "/events/" + EVENT, 1, json={"alarms": []})
-        self.client.batch_upsert(CALENDAR, 1, [{"component": ["vevent", [], []]}])
-        check("POST", self.base + "/events:batch", 1, json={"events": [{"component": ["vevent", [], []]}]})
-        self.client.replace_snapshot(CALENDAR, 1, [])
-        check("PUT", self.base + "/events", 1, json={"events": []})
-        self.response(201, revision=1)
-        self.client.create_event(CALENDAR, 1, ["vevent", [], []])
-        check("POST", self.base + "/events", 1, json={"component": ["vevent", [], []]})
-        self.response(204, revision=2)
-        self.assertEqual(self.client.delete_event(CALENDAR, EVENT, 1).revision, 2)
-        check("DELETE", self.base + "/events/" + EVENT, 1)
-        self.client.clear_events(CALENDAR, 1)
-        check("DELETE", self.base + "/events", 1)
-        self.response(204)
-        self.assertIsNone(self.client.delete_calendar(CALENDAR, 1).revision)
-        check("DELETE", self.base, 1)
-
-    def test_problems_and_no_transport_retry(self):
-        for status, code, kind in (
-            (409, "external_id_conflict", ExternalIdConflict),
-            (412, "revision_mismatch", RevisionConflict),
-            (429, "rate_limited", RateLimited),
-            (503, "service_unavailable", Unavailable),
-        ):
-            self.response(status, {"code": code, "detail": "secret"}, retry="17")
-            with self.assertRaises(kind) as raised:
-                self.client.batch_upsert(CALENDAR, 1, [])
-            self.assertEqual(str(raised.exception), code)
-            self.assertEqual(raised.exception.retry_after, 17)
-            self.request.assert_called_once()
-            self.request.reset_mock()
+    def test_delivery_payload_and_stable_batch_id(self):
+        mapped = portal_observation(EXTERNAL, PORTAL_ROW)
+        event = upsert_change({"component": mapped.event, "uid": mapped.id_uid, "version": 3})
+        self.assertEqual(event["event"]["location"], {"displayName": "B203, Cơ sở 2"})
+        self.assertEqual(event["event"]["start"]["timeZone"], "Asia/Ho_Chi_Minh")
+        with patch.dict(os.environ, {"CALDERA_API_URL": "http://caldera:3000", "CALDERA_API_KEY": "fixture"}):
+            client = Client(EXTERNAL)
+        with patch.object(client, "request", side_effect=lambda method, path, **kwargs: {
+            "batch_id": path.split("/")[-1]
+        }) as request:
+            deleted = {"operation": "delete", "uid": EVENT, "version": 4}
+            client.batch([event, deleted])
+            client.batch([deleted, event])
+            self.assertEqual(request.call_args_list[0], request.call_args_list[1])
 
 
 class TelegramTest(unittest.TestCase):
+    def test_refresh_pending_cleanup_processes_only_existing_request(self):
+        from ics import telegram
+
+        bot = Mock()
+        pending = {"delete_pending": True, "external_id": EXTERNAL, "portal_since": None,
+                   "deadline_since": None, "last_synced_at": None}
+        with patch.object(telegram.sync, "settings", side_effect=[pending, pending, None, None, None]), \
+                patch.object(telegram.sync, "process_revocations") as process, \
+                patch.object(telegram.sync, "request_delete") as delete:
+            telegram._show_panel(bot, 7, 10)
+            keyboard = bot.edit_message_text.call_args.kwargs["reply_markup"].to_dict()
+            self.assertIn("ics:cleanup_status", json.dumps(keyboard))
+            for _ in range(2):
+                telegram.run_action(bot, 7, 10, "cleanup_status")
+            process.assert_called_once_with(external_id=EXTERNAL)
+            delete.assert_not_called()
+
+    def test_refresh_ignores_only_unchanged_panel(self):
+        from ics import telegram
+        from telebot.apihelper import ApiTelegramException
+
+        bot = Mock()
+        with patch.object(telegram.sync, "settings", return_value=None), patch.object(telegram, "log") as log:
+            for description in ("Bad Request: message is not modified", "Bad Request: message to edit not found"):
+                bot.edit_message_text.side_effect = ApiTelegramException(
+                    "editMessageText", None, {"error_code": 400, "description": description},
+                )
+                telegram._show_panel(bot, 1, 2)
+                if "not modified" in description:
+                    log.assert_not_called()
+            log.assert_called_once()
+            bot.send_message.assert_not_called()
+
     def test_source_switches_reflect_each_users_database_settings(self):
         from ics import telegram
 
         bot = Mock()
         row = {
-            "calendar_id": None, "portal_since": "enabled", "deadline_since": None,
-            "delete_pending": False, "rotate_revision": None, "last_synced_at": None,
-            "last_error": None, "has_feed": False,
+            "portal_since": "enabled", "deadline_since": None,
+            "delete_pending": False, "last_synced_at": None,
+            "last_error": None, "caldera_enabled": True,
         }
-        with patch.dict(os.environ, {"ICS_API_URL": "http://icsd:8081"}):
+        with patch.dict(os.environ, {"CALDERA_API_URL": "http://caldera:3000"}):
             with patch.object(telegram.sync, "settings", side_effect=(None, row)):
                 telegram._show_panel(bot, 1)
                 inactive = bot.send_message.call_args
@@ -189,27 +191,54 @@ class TelegramTest(unittest.TestCase):
         self.assertIn("ics:disable_portal", json.dumps(active.kwargs["reply_markup"].to_dict()))
         self.assertIn("ics:enable_deadline", json.dumps(active.kwargs["reply_markup"].to_dict()))
 
-    def test_link_is_hidden_in_panel_and_group_callbacks_are_rejected(self):
+    def test_apple_connection_uses_one_time_reference_and_offers_calendar_selection(self):
+        from cryptography.fernet import Fernet
+        from ics import telegram
+        bot, task = Mock(), Mock()
+        email, password = "fixture@example.test", "aaaa-bbbb-cccc-dddd"
+        message = SimpleNamespace(chat=SimpleNamespace(id=7), message_id=10, text=f"{email} {password}",
+                                  reply_to_message=SimpleNamespace(message_id=9))
+        row = {"external_id": EXTERNAL, "caldera_enabled": True, "delete_pending": False}
+        store = {"ics:apple:prompt:7:9": json.dumps([EXTERNAL, 8])}
+        with patch.object(telegram, "redisClient") as cache, patch("utils.cipherSuite", Fernet(Fernet.generate_key())), \
+                patch.object(telegram.db, "transaction", return_value=nullcontext((None, Mock()))), \
+                patch.object(telegram.repository, "lock_subscription", return_value=row), \
+                patch.object(telegram, "Client") as client:
+            cache.getdel.side_effect = lambda key: store.pop(key, None)
+            cache.set.side_effect = lambda key, value, ex: store.update({key: value})
+            telegram._receive_apple(bot, task, message)
+            bot.delete_message.assert_called_once_with(7, 10)
+            args = task.apply_async.call_args.kwargs["args"]
+            self.assertNotIn(password, repr(args) + repr(store))
+            client.return_value.request.return_value = {"account_id": CALENDAR}
+            telegram._destination_action(bot, *args)
+            client.return_value.request.assert_called_once_with("POST", "/v1/auth/apple/connect",
+                                                               body={"email": email, "appSpecificPassword": password})
+            self.assertEqual(store, {})
+            keyboard = bot.edit_message_text.call_args.kwargs["reply_markup"].to_dict()
+            self.assertIn("ics:account:" + CALENDAR, json.dumps(keyboard))
+            with self.assertRaisesRegex(telegram.ProtocolError, "apple_expired"):
+                telegram._destination_action(bot, *args)
+            client.return_value.request.assert_called_once()
+
+    def test_panel_in_group_rejects_destination_actions(self):
         from ics import telegram
 
         bot = Mock()
         task = Mock()
         telegram.register_handlers(bot, task)
         row = {
-            "calendar_id": CALENDAR, "has_feed": True, "portal_since": None, "deadline_since": None,
-            "delete_pending": False, "rotate_revision": None, "last_synced_at": None, "last_error": None,
+            "caldera_enabled": True, "portal_since": None, "deadline_since": None,
+            "delete_pending": False, "last_synced_at": None, "last_error": None,
         }
         with patch.object(telegram.sync, "settings", return_value=row):
-            with patch.object(telegram.sync, "feed_url") as decrypt:
-                telegram._show_panel(bot, 7)
-                decrypt.assert_not_called()
+            telegram._show_panel(bot, 7)
         panel = bot.send_message.call_args
         self.assertNotIn("https://", panel.args[1])
-        self.assertIn("ics:link", json.dumps(panel.kwargs["reply_markup"].to_dict()))
 
         handler = bot.callback_query_handler.return_value.call_args.args[0]
         handler(SimpleNamespace(
-            id="synthetic-callback", data="ics:link", from_user=SimpleNamespace(id=7),
+            id="synthetic-callback", data="ics:destinations", from_user=SimpleNamespace(id=7),
             message=SimpleNamespace(date=1, chat=SimpleNamespace(type="group", id=7), message_id=1),
         ))
         task.apply_async.assert_not_called()

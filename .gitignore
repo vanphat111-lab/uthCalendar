@@ -218,7 +218,8 @@ token.txt
 
 # Local icsd configuration
 /icsd.yaml
-/.env.ics.local
+/.*.local
+/.env.caldera
 /icsd.local.yaml
 /docker-compose.local.yml
 /docker-compose.build.yml
