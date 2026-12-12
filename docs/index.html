@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>UTH Calendar — Schedule &amp; Deadline Sync for UTH Students</title>
+  <meta name="description" content="UTH Calendar is a Telegram bot and calendar synchronization service for students at Ho Chi Minh City University of Transport (UTH).">
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --text: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --primary: #0f766e;
+      --primary-hover: #0d5e58;
+      --accent-bg: #f0fdfa;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    a { color: var(--primary); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 1rem 1.25rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+    .brand {
+      font-weight: 700;
+      font-size: 1.15rem;
+      color: var(--text);
+    }
+    .nav-links {
+      display: flex;
+      gap: 1.25rem;
+      font-size: 0.95rem;
+      font-weight: 500;
+    }
+    main {
+      max-width: 920px;
+      margin: 0 auto;
+      padding: 2.5rem 1.25rem 3.5rem;
+    }
+    .hero {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 2rem;
+      margin-bottom: 1.75rem;
+    }
+    .badge {
+      display: inline-block;
+      background: var(--accent-bg);
+      color: var(--primary);
+      border: 1px solid #99f6e4;
+      border-radius: 999px;
+      padding: 0.2rem 0.75rem;
+      font-size: 0.8rem;
+      font-weight: 600;
+      margin-bottom: 0.9rem;
+    }
+    h1 {
+      margin: 0 0 0.75rem;
+      font-size: clamp(1.65rem, 3vw, 2.2rem);
+      line-height: 1.25;
+    }
+    .lead {
+      margin: 0 0 1.25rem;
+      color: var(--muted);
+      font-size: 1.05rem;
+    }
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+    .btn {
+      display: inline-block;
+      padding: 0.6rem 1.1rem;
+      border-radius: 8px;
+      font-weight: 600;
+      font-size: 0.95rem;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+    }
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+    .btn-primary:hover {
+      background: var(--primary-hover);
+      text-decoration: none;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 1.25rem;
+      margin-bottom: 1.75rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.4rem;
+    }
+    .card h2 {
+      margin: 0 0 0.5rem;
+      font-size: 1.1rem;
+    }
+    .card p, .card li {
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    ol, ul {
+      padding-left: 1.25rem;
+      margin: 0.5rem 0 0;
+    }
+    footer {
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+      padding: 1.5rem 1.25rem;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+    .footer-inner {
+      max-width: 920px;
+      margin: 0 auto;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <nav class="nav" aria-label="Primary">
+      <a class="brand" href="/">UTH Calendar</a>
+      <div class="nav-links">
+        <a href="#how-it-works">How It Works</a>
+        <a href="/privacy.html">Privacy Policy</a>
+        <a href="mailto:phathovan14122006@gmail.com">Contact</a>
+      </div>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero">
+      <span class="badge">Ho Chi Minh City University of Transport (UTH)</span>
+      <h1>UTH Calendar</h1>
+      <p class="lead">
+        UTH Calendar is a Telegram bot and calendar synchronization service built for students at
+        Ho Chi Minh City University of Transport (UTH). It automatically syncs your UTH class
+        schedules, exam dates, and course assignment deadlines directly to your personal Google Calendar.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="/privacy.html">Read Privacy Policy</a>
+        <a class="btn" href="mailto:phathovan14122006@gmail.com">phathovan14122006@gmail.com</a>
+      </div>
+    </section>
+
+    <section id="how-it-works" class="grid" aria-label="Features and workflow">
+      <article class="card">
+        <h2>How Google Calendar Sync Works</h2>
+        <ol>
+          <li>Start a private chat with the UTH Calendar Telegram bot and enable schedule sync.</li>
+          <li>Authorize Google Calendar access via Google's official OAuth 2.0 consent screen.</li>
+          <li>Select the destination Google Calendar where you want UTH events delivered.</li>
+          <li>Receive automatic updates when classes, rooms, exam times, or Moodle deadlines change.</li>
+        </ol>
+      </article>
+
+      <article class="card">
+        <h2>What Gets Synced</h2>
+        <ul>
+          <li><strong>Class &amp; Exam Schedules:</strong> Course title, room/campus, instructor notes, and Vietnam local time (UTC+7).</li>
+          <li><strong>Course Deadlines:</strong> Assignment open/close and submission due times from UTH learning portals.</li>
+          <li><strong>Clean Updates:</strong> Modified or cancelled sessions are updated or removed automatically without duplicates.</li>
+        </ul>
+      </article>
+
+      <article class="card">
+        <h2>Data &amp; User Control</h2>
+        <p>
+          UTH Calendar accesses your Google Calendar solely to list your writable calendars and
+          create, update, or remove events generated from your UTH schedule. We never sell or share
+          your data with third parties.
+        </p>
+        <p>
+          You can disconnect and remove synced events anytime inside the Telegram bot or revoke
+          access from your Google Account permissions. See our
+          <a href="/privacy.html">Privacy Policy</a> for full details.
+        </p>
+      </article>
+    </section>
+  </main>
+
+  <footer>
+    <div class="footer-inner">
+      <span>UTH Calendar &mdash; Student Schedule Synchronization</span>
+      <div>
+        <a href="/privacy.html">Privacy Policy</a>
+        &nbsp;&middot;&nbsp;
+        <a href="mailto:phathovan14122006@gmail.com">phathovan14122006@gmail.com</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
