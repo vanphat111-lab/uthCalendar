@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from contextlib import closing
+import json
 import sqlite3
 import os
 from pathlib import Path
@@ -151,6 +152,72 @@ class ICSIntegrationTest(TestCase):
             telegram._destination_action(bot, 101, 9, callback.removeprefix("ics:"))
             api.assert_called_with("PUT", "/v1/sync/destinations/" + account, body={"calendar_id": provider_id})
 
+    def test_only_rescanned_deadlines_convert_once_and_retry_until_acknowledged(self):
+        from ics.client import Client
+        from ics.mapper import _event, moodle_display_time
+        from ics.observations import observe_deadlines
+        from ics import repository
+
+        self.sync.set_source(101, "deadline", True)
+        external = self.sync.settings(101)["external_id"]
+        now = datetime.now(timezone.utc)
+        original = DEADLINE_FIXTURE["timesort"]
+        legacy = dict(_event(
+            str(external), f"moodle:course:{number}", "Bài tập mẫu", moodle_display_time(stamp),
+            color="darkorange", categories=["Deadline", "Bài tập"], transparent=True,
+        ) for number, stamp in [(12, original), (13, original - 365 * 86400)])
+        with self.db.transaction(dictCursor=True) as (_, cursor):
+            repository.remember_events(cursor, external, "deadline", repository.OBSERVATION_MODE, legacy, now)
+        self.sync.process_subscription(101)
+        query = "SELECT id, uid, version, event FROM source_events ORDER BY uid"
+        first = self.remote(query)
+        self.assertEqual(len(first), 2)
+        uid, outside = legacy
+        self.assertTrue(all("dateTime" in row[3] for row in first))
+
+        def scan(seconds, stamp=original):
+            item = {**DEADLINE_FIXTURE, "timesort": stamp}
+            observe_deadlines(101, [item, item], now + timedelta(seconds=seconds), "course")
+
+        def state():
+            return self.db.fetchOne("SELECT published, version FROM ics_events WHERE uid = %s", (uid,))
+
+        scan(1)
+        published, version = state()
+        self.assertFalse(published)
+        self.assertGreater(version, next(row[2] for row in first if row[1] == uid))
+        with patch.object(Client, "request", return_value={"batch_id": "wrong"}):
+            self.sync.process_subscription(101)
+        self.assertEqual(state(), (False, version))
+        self.assertEqual(self.remote(query), first)
+        scan(2)
+        self.db.execute("UPDATE ics_subscriptions SET retry_at = NOW() WHERE chat_id = '101'")
+        self.sync.process_subscription(101)
+        self.assertEqual(state(), (True, version))
+        for seconds in (3, 4):
+            scan(seconds)
+            self.sync.process_subscription(101)
+        scan(5, original + 1)
+        self.sync.process_subscription(101)
+        self.assertEqual(state(), (True, version))
+        self.assertEqual(self.remote("SELECT count(*) FROM received_event_batches"), [(2,)])
+        self.assertEqual(self.db.fetchOne("SELECT component->>'timesort' FROM ics_events WHERE uid = %s", (uid,)),
+                         (str(original + 1),))
+        for seconds, offset, title, day in [
+            (6, 3600, "[08:00] Bài tập mẫu", "2026-12-10"),
+            (7, 86400, "[07:00] Bài tập mẫu", "2026-12-11"),
+        ]:
+            scan(seconds, original + offset)
+            self.sync.process_subscription(101)
+            stored = self.remote(query)
+            self.assertEqual([row[:2] for row in stored], [row[:2] for row in first])
+            self.assertEqual([row for row in stored if row[1] == outside], [row for row in first if row[1] == outside])
+            event = next(row for row in stored if row[1] == uid)
+            self.assertGreater(event[2], version)
+            version = event[2]
+            self.assertEqual(json.loads(event[3])["title"], title)
+            self.assertEqual(json.loads(event[3])["start"], {"date": day})
+
     def test_delivery_replay_update_and_account_cleanup(self):
         from ics.client import Client
         from ics.errors import Unavailable
@@ -167,6 +234,7 @@ class ICSIntegrationTest(TestCase):
 
         with patch.object(Client, "batch", lost_response):
             self.sync.process_subscription(101)
+        self.assertEqual(self.db.fetchAll("SELECT published FROM ics_events"), [(False,)])
         self.sync.request_sync(101)
         self.sync.process_subscription(101)
         self.assertEqual(self.remote("SELECT count(*) FROM received_event_batches"), [(1,)])
@@ -175,7 +243,7 @@ class ICSIntegrationTest(TestCase):
         observe_deadlines(101, [DEADLINE_FIXTURE], now + timedelta(seconds=1), "course")
         self.sync.process_subscription(101)
         stored = self.remote("SELECT uid, version, json_extract(event, '$.title') FROM source_events")
-        self.assertEqual((stored[0][0], stored[0][2]), (uid, "Mới"))
+        self.assertEqual((stored[0][0], stored[0][2]), (uid, "[07:00] Mới"))
         self.assertGreater(stored[0][1], version)
         self.assertTrue(self.db.delete_user_completely(101, "synthetic_test"))
         self.sync.process_revocations()
