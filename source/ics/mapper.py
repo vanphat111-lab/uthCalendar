@@ -57,8 +57,10 @@ def clean_url(value, *, hosts, paths, section=None):
     return urlunsplit(("https", parsed.netloc, parsed.path, urlencode(pairs), ""))
 
 
-def _timestamp(value):
-    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _calendar_time(name, value):
+    if isinstance(value, datetime):
+        return [name, {}, "date-time", value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")]
+    return [name, {}, "date", value.isoformat()]
 
 
 def _clock(value):
@@ -81,12 +83,12 @@ def _event(external_id, identity, title, start, *, color, categories, end=None, 
     properties = [
         ["uid", {}, "text", uid],
         ["summary", {}, "text", title],
-        ["dtstart", {}, "date-time", _timestamp(start)],
+        _calendar_time("dtstart", start),
         ["categories", {}, "text", *categories],
         ["color", {}, "text", color],
     ]
     if end is not None:
-        properties.append(["dtend", {}, "date-time", _timestamp(end)])
+        properties.append(_calendar_time("dtend", end))
     for name, kind, value in (
         ("location", "text", location), ("description", "text", description), ("url", "uri", url),
         ("transp", "text", "TRANSPARENT" if transparent else None),
@@ -155,7 +157,9 @@ def deadline_event(external_id, item, system):
     if system not in MOODLE_HOSTS or not record_id or type(stamp) is not int or stamp <= 0:
         return None
     try:
-        start = moodle_display_time(stamp)
+        local = datetime.fromtimestamp(stamp, PORTAL_TZ)
+        day = local.date()
+        end = day + timedelta(days=1)
     except (ValueError, OverflowError, OSError):
         return None
     course = item.get("course")
@@ -167,8 +171,12 @@ def deadline_event(external_id, item, system):
         categories.append("Quiz")
     elif module == "assign":
         categories.append("Bài tập")
-    return _event(
-        external_id, f"moodle:{system}:{record_id}", title, start,
+    title = re.sub(r"^(?:\[(?:[01]\d|2[0-3]):[0-5]\d\]\s*)+", "", title) or "Sự kiện Moodle"
+    uid, event = _event(
+        external_id, f"moodle:{system}:{record_id}", f"[{local:%H:%M}] {title}", day, end=end,
         color="darkorange", categories=categories, transparent=True,
         description=f"Học phần: {name}" if name else None, url=url,
     )
+    # Keep the exact LMS instant locally alongside the date-only calendar projection.
+    event["timesort"] = stamp
+    return uid, event

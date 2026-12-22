@@ -71,6 +71,7 @@ class MoodleScanTest(unittest.TestCase):
             for day in range(1, 32)
         ]
         rows[11]["events"] = [{"id": 1, "timesort": stamp}]
+        rows[8]["events"] = [{"id": 2, "timesort": rows[8]["timestamp"]}]
         response = {"error": False, "data": {"date": {"year": 2026, "mon": 12}, "weeks": [{"days": rows}]}}
         requests = [{"args": {"year": period.year, "month": period.month}} for period in [first, next_month]]
         with patch("ics.observations._observe", return_value=True) as observe:
