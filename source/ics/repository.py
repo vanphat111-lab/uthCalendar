@@ -119,9 +119,10 @@ def remember_events(cursor, external_id, source, mode, events, observed_at):
         ON CONFLICT (external_id, mode, uid) DO UPDATE SET
             component = EXCLUDED.component,
             observed_at = EXCLUDED.observed_at,
-            version = CASE WHEN ics_events.component = EXCLUDED.component THEN ics_events.version
+            version = CASE WHEN (ics_events.component - 'timesort') = (EXCLUDED.component - 'timesort')
+                           THEN ics_events.version
                            ELSE GREATEST(ics_events.version + 2, EXCLUDED.version) END,
-            published = ics_events.published AND ics_events.component = EXCLUDED.component
+            published = ics_events.published AND (ics_events.component - 'timesort') = (EXCLUDED.component - 'timesort')
         WHERE ics_events.observed_at < EXCLUDED.observed_at
         RETURNING published
     """, [(external_id, source, mode, uid, Json(event), observed_at) for uid, event in events.items()], fetch=True)

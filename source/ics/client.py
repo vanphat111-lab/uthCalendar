@@ -52,11 +52,15 @@ class Client:
 
 
 def upsert_change(row):
-    props = {item[0]: item[3] for item in row["component"]["component"][1]}
+    properties = row["component"]["component"][1]
+    props = {item[0]: item[3] for item in properties}
     event = {"title": props["summary"]}
-    for name, field in (("dtstart", "start"), ("dtend", "end")):
-        if name in props:
-            event[field] = {"dateTime": props[name], "timeZone": "Asia/Ho_Chi_Minh"}
+    for name, _, kind, value, *_ in properties:
+        if name in ("dtstart", "dtend"):
+            field = "start" if name == "dtstart" else "end"
+            event[field] = {"date": value} if kind == "date" else {
+                "dateTime": value, "timeZone": "Asia/Ho_Chi_Minh",
+            }
     for name, field in (("color", "color"), ("description", "description"), ("url", "sourceUrl")):
         if name in props:
             event[field] = props[name]

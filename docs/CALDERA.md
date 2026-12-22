@@ -12,7 +12,9 @@ UTH_Calendar lấy lịch học và hạn nộp bài. Caldera lưu sự kiện n
 | Tài khoản và phân phối | Caldera quản lý OAuth, mật khẩu ứng dụng iCloud, lịch đích và thử giao lại theo từng lịch. Bot dùng UUID riêng của đăng ký làm `X-End-User-Id`. |
 | Feed ICS | Bỏ máy chủ ICSD, URL đăng ký, xoay token và cơ chế so revision của cả lịch. Người dùng cấp quyền và chọn một lịch ghi được cho mỗi tài khoản. |
 
-Caldera xác nhận HTTP 202 sau khi lưu lô vào SQLite. Bot hiển thị thời điểm nhận dữ liệu. Caldera có thể giao sự kiện sau đó hoặc chờ người dùng chọn lịch. Deadline dùng tên sự kiện và giờ hiển thị trên Telegram (sớm hơn trường Moodle `timesort` 30 phút). Mỗi mốc là một sự kiện chỉ có giờ bắt đầu. Khi giao tới Google hoặc Outlook, Caldera thêm năm phút cho giờ kết thúc. [Giao thức gửi và xóa sự kiện](https://github.com/vanphat111-lab/caldera-lite/blob/5c314405099f557715e063cbd6706d51b4fa8078/docs/concepts/event-delivery.md)
+Caldera xác nhận HTTP 202 sau khi lưu lô vào SQLite. Bot hiển thị thời điểm nhận dữ liệu. Caldera có thể giao sự kiện sau đó hoặc chờ người dùng chọn lịch. [Giao thức gửi và xóa sự kiện](https://github.com/vanphat111-lab/caldera-lite/blob/5c314405099f557715e063cbd6706d51b4fa8078/docs/concepts/event-delivery.md)
+
+Mỗi mốc Moodle là một sự kiện cả ngày ở trạng thái rảnh. Bot lấy ngày và giờ từ `timesort` theo `Asia/Ho_Chi_Minh`, thêm giờ vào tiêu đề như `[23:59] Nộp báo cáo` và dùng ngày kế tiếp làm mốc kết thúc loại trừ. Telegram vẫn hiển thị giờ sớm hơn 30 phút. Khi gặp lại deadline cũ trong lượt quét thông thường, bot cập nhật sự kiện theo UID cũ và chỉ đánh dấu đã gửi sau khi nhận đúng mã lô từ Caldera.
 
 ## Triển khai
 

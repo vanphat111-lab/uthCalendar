@@ -62,13 +62,39 @@ class MappingTest(unittest.TestCase):
             "course": {"fullname": "Khóa học mẫu"}, "description": "omit-note",
         }
         uid, result = deadline_event(EXTERNAL, event, "course")
-        self.assertNotIn("dtend", properties(result))
+        self.assertEqual(result["timesort"], event["timesort"])
+        self.assertEqual(properties(result)["dtend"], ["2026-12-11"])
         self.assertEqual(properties(result)["url"], ["https://courses.ut.edu.vn/mod/assign/view.php?id=42"])
         self.assertNotEqual(uid, deadline_event(EXTERNAL, event, "thnn")[0])
         self.assertIsNone(deadline_event(EXTERNAL, {**event, "timesort": None}, "course"))
 
-    def test_telegram_and_calendar_share_moodle_milestones(self):
+    def test_local_day_boundaries_and_single_time_prefix(self):
         from datetime import datetime
+        from ics.mapper import PORTAL_TZ
+
+        for hour, minute in [(0, 0), (6, 30), (14, 0), (23, 59)]:
+            local = datetime(2026, 12, 31, hour, minute, tzinfo=PORTAL_TZ)
+            stamp = int(local.timestamp())
+            row = {"id": 123, "timesort": stamp, "name": "[10:00] [10:00] Điểm danh", "modulename": "attendance"}
+            uid, component = deadline_event(EXTERNAL, row, "thnn")
+            event = upsert_change({"uid": uid, "component": component, "version": 1})["event"]
+            self.assertEqual(event["title"], f"[{hour:02d}:{minute:02d}] Điểm danh")
+            self.assertEqual(event["start"], {"date": "2026-12-31"})
+            self.assertEqual(event["end"], {"date": "2027-01-01"})
+            self.assertEqual(event["transparency"], "transparent")
+            self.assertNotIn("timesort", event)
+            self.assertEqual(row["timesort"], stamp)
+
+    def test_portal_class_and_exam_stay_timed(self):
+        for title in ("Lịch học", "Thi cuối kỳ"):
+            mapped = portal_observation(EXTERNAL, {**PORTAL_ROW, "tenMonHoc": title})
+            event = upsert_change({"uid": mapped.id_uid, "component": mapped.event, "version": 1})["event"]
+            self.assertEqual(event["title"], title)
+            self.assertEqual(event["start"], {"dateTime": "2026-12-10T00:00:00Z", "timeZone": "Asia/Ho_Chi_Minh"})
+            self.assertEqual(event["end"]["dateTime"], "2026-12-10T02:15:00Z")
+
+    def test_telegram_and_calendar_share_moodle_milestones(self):
+        from datetime import datetime, timedelta
         from ics.mapper import PORTAL_TZ
         from courseService import getDeadlineMessages
 
@@ -98,10 +124,13 @@ class MappingTest(unittest.TestCase):
             uid, event = deadline_event(EXTERNAL, row, "course")
             uids.add(uid)
             props = properties(event)
-            self.assertEqual(props["summary"], [row["name"]])
+            local = datetime.fromtimestamp(row["timesort"], PORTAL_TZ)
+            self.assertEqual(props["summary"], [f"[{local:%H:%M}] {row['name']}"])
+            self.assertEqual(props["dtstart"], ["2027-01-02"])
             self.assertIn(row["name"], msg["text"])
-            dt = datetime.fromisoformat(props["dtstart"][0].replace("Z", "+00:00")).astimezone(PORTAL_TZ)
-            self.assertIn(dt.strftime("%d/%m/%Y %H:%M"), msg["text"])
+            reminder = local - timedelta(minutes=30)
+            self.assertIn(reminder.strftime("%d/%m/%Y %H:%M"), msg["text"])
+            self.assertEqual(msg["callback"], f"done_{row['id']}")
         self.assertEqual(len(uids), len(rows))
 
     def test_url_allowlist(self):
